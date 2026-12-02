@@ -217,6 +217,9 @@ textarea { min-height: 90px; font-family: ui-monospace, Menlo, Consolas, monospa
 .order-card { background: #fff; border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px; margin: 10px 14px; border-left: 6px solid var(--teal); }
 .order-card.new { border-left-color: var(--tangerine); animation: pulse 1.2s ease 3; }
 .order-card.done { opacity: 0.7; }
+a.order-card { display: block; color: var(--ink); text-decoration: none; }
+.order-wrap .btn-row { margin: -4px 14px 10px; }
+.addr-add { margin: 12px 16px; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255, 122, 26, 0.5); } 100% { box-shadow: 0 0 0 14px rgba(255, 122, 26, 0); } }
 .order-card h3 { margin: 0 0 4px; font-size: 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .item-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 0; font-size: 14px; }

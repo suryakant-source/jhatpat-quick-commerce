@@ -428,7 +428,7 @@
         '<span class="grow"><strong>' + esc(a.label) + (on ? ' (selected)' : '') + '</strong>' +
         '<span class="small muted" style="display:block">' + esc(a.line + ', ' + a.area) + '</span></span></button>';
     }).join('') + '</div>';
-    html += '<button class="btn ghost small" data-act="toggle-addr">Add new address</button>';
+    html += '<div class="btn-row addr-add"><button class="btn ghost small" data-act="toggle-addr">Add new address</button></div>';
     var options = areas.filter(function (a) { return a.serviceable; }).map(function (a) {
       return '<option>' + esc(a.name) + '</option>';
     }).join('');
