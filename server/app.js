@@ -4,6 +4,7 @@ const path = require('node:path');
 const express = require('express');
 const { AppError, badRequest, notFound, forbidden, conflict } = require('./domain/errors');
 const { createSession, sessionFor, deleteSession, verifyPassword } = require('./domain/auth');
+const ops = require('./domain/ops');
 const { nearestStore } = require('./domain/geo');
 const { TAX_PERCENT, FREE_DELIVERY_ABOVE, DELIVERY_FEE, HANDLING_FEE, MAX_TIP, TIP_OPTIONS } = require('./domain/pricing');
 const { CANCEL_REASONS, STATUSES } = require('./domain/stateMachine');
@@ -353,12 +354,39 @@ function createApp(db, {
     res.json(orders.storeRemoveItem(db, storeId(req), numericId(req.params.id), numericId(req.params.itemId)));
   }));
 
+  api.get('/store/picklist', wrap((req, res) => {
+    res.json({ items: ops.storePickList(db, storeId(req)) });
+  }));
+
+  api.get('/store/low-stock', wrap((req, res) => {
+    res.json({ items: ops.storeLowStock(db, storeId(req)), threshold: ops.LOW_STOCK_AT });
+  }));
+
+  api.get('/store/orders/:id/items/:itemId/replacements', wrap((req, res) => {
+    res.json({ options: ops.storeReplacementOptions(db, storeId(req), numericId(req.params.id), numericId(req.params.itemId)) });
+  }));
+
+  api.post('/store/orders/:id/items/:itemId/replace', wrap((req, res) => {
+    res.json(ops.storeReplaceItem(db, storeId(req), numericId(req.params.id), numericId(req.params.itemId), req.body?.productId));
+  }));
+
   // ---- Rider ----
   const riderState = (rid) => {
-    const rider = db.prepare('SELECT id, name, online FROM riders WHERE id = ?').get(rid);
+    const rider = db.prepare('SELECT id, name, online, lat, lng, location_at FROM riders WHERE id = ?').get(rid);
     if (!rider) throw notFound('Rider');
-    return { rider: { id: rider.id, name: rider.name, online: Boolean(rider.online) }, ...orders.riderJobs(db, rid) };
+    return {
+      rider: {
+        id: rider.id, name: rider.name, online: Boolean(rider.online),
+        location: rider.location_at ? { lat: rider.lat, lng: rider.lng, at: rider.location_at } : null,
+      },
+      earnings: ops.riderEarnings(db, rid),
+      ...orders.riderJobs(db, rid),
+    };
   };
+
+  api.post('/rider/location', wrap((req, res) => {
+    res.json(ops.riderLocation(db, riderId(req), req.body));
+  }));
 
   api.get('/rider/state', wrap((req, res) => {
     res.json(riderState(riderId(req)));
@@ -404,7 +432,15 @@ function createApp(db, {
 
   api.get('/admin/orders', wrap((req, res) => {
     adminCheck(req);
-    res.json({ orders: orders.adminOrderList(db, { status: req.query.status || null }), statuses: STATUSES });
+    res.json({
+      orders: orders.adminOrderList(db, {
+        status: req.query.status || null,
+        storeId: req.query.store ? numericId(req.query.store) : null,
+        riderId: req.query.rider ? numericId(req.query.rider) : null,
+        q: String(req.query.q || '').trim().slice(0, 40),
+      }),
+      statuses: STATUSES,
+    });
   }));
 
   api.get('/admin/orders/:id', wrap((req, res) => {
@@ -537,6 +573,16 @@ function createApp(db, {
     res.json({ ok: true });
   }));
 
+  api.post('/admin/orders/:id/reassign', wrap((req, res) => {
+    adminCheck(req);
+    res.json(ops.adminReassignRider(db, numericId(req.params.id), numericId(req.body?.riderId)));
+  }));
+
+  api.post('/admin/orders/:id/refund', wrap((req, res) => {
+    adminCheck(req);
+    res.json(ops.adminRefund(db, numericId(req.params.id), { amount: req.body?.amount, reason: req.body?.reason }));
+  }));
+
   api.get('/admin/riders', wrap((req, res) => {
     adminCheck(req);
     res.json({ riders: db.prepare('SELECT id, name, online FROM riders ORDER BY id').all() });
@@ -564,6 +610,43 @@ function createApp(db, {
   api.post('/admin/lifecycle/sweep', wrap((req, res) => {
     adminCheck(req);
     res.json(lifecycle.sweep(db, { gateway, now: Date.now(), policy: policyFromEnv() }));
+  }));
+
+  api.get('/admin/riders/cash', wrap((req, res) => {
+    adminCheck(req);
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? req.query.date : orders.ist(Date.now());
+    res.json({ day, riders: ops.riderCashReport(db, day), payPerDelivery: ops.RIDER_PAY_PER_DELIVERY });
+  }));
+
+  api.get('/admin/staff', wrap((req, res) => {
+    adminCheck(req);
+    res.json({ staff: ops.listStaff(db), roles: ops.STAFF_ROLES });
+  }));
+
+  api.post('/admin/staff', wrap((req, res) => {
+    adminCheck(req);
+    res.status(201).json({ id: ops.saveStaff(db, req.body || {}) });
+  }));
+
+  api.put('/admin/staff/:id', wrap((req, res) => {
+    adminCheck(req);
+    ops.saveStaff(db, req.body || {}, numericId(req.params.id));
+    res.json({ ok: true });
+  }));
+
+  api.delete('/admin/products/:id', wrap((req, res) => {
+    adminCheck(req);
+    res.json(ops.deleteProduct(db, numericId(req.params.id)));
+  }));
+
+  api.delete('/admin/categories/:id', wrap((req, res) => {
+    adminCheck(req);
+    res.json(ops.deleteCategory(db, numericId(req.params.id)));
+  }));
+
+  api.delete('/admin/coupons/:id', wrap((req, res) => {
+    adminCheck(req);
+    res.json(ops.deleteCoupon(db, numericId(req.params.id)));
   }));
 
   app.use('/api', api);

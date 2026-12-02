@@ -171,6 +171,14 @@ CREATE TABLE IF NOT EXISTS order_status_log (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS manual_refunds (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  amount INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_orders_store ON orders(store_id, status);
 CREATE INDEX IF NOT EXISTS idx_items_order ON order_items(order_id);
@@ -230,6 +238,9 @@ const ADDED_COLUMNS = [
   ['orders', 'offer_rider_id', 'INTEGER'],
   ['orders', 'offer_expires_at', 'INTEGER'],
   ['orders', 'offer_tried', "TEXT NOT NULL DEFAULT ''"],
+  ['riders', 'lat', 'REAL'],
+  ['riders', 'lng', 'REAL'],
+  ['riders', 'location_at', 'INTEGER'],
 ];
 
 function migrate(db) {

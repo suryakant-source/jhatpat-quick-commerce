@@ -1,5 +1,6 @@
 /* Jhatpat service worker: caches the app shell so it opens offline, and always goes to the network for /api. */
-const CACHE = 'jhatpat-shell-v1';
+const VERSION = 'v2';
+const CACHE = 'jhatpat-shell-' + VERSION;
 const SHELL = [
   '/',
   '/styles.css',
@@ -10,16 +11,35 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil(
+    caches.open(CACHE)
+      .then((cache) => cache.addAll(SHELL))
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener('activate', (event) => {
+  // Drop every older shell cache so an update never serves stale files forever.
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('jhatpat-shell-') && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
+
+// The page can ask a waiting worker to take over right away.
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
+});
+
+function offlineFallback(request) {
+  return caches.match(request)
+    .then((hit) => hit || caches.match('/'))
+    .then((hit) => hit || new Response('Offline. Internet wapas aane par dobara try karein.', {
+      status: 503,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    }));
+}
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
@@ -29,10 +49,13 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(event.request)
       .then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((cache) => cache.put(event.request, copy)).catch(() => {});
+        // Only cache good, same-origin answers so an error page never replaces the shell.
+        if (res.ok && res.type === 'basic') {
+          const copy = res.clone();
+          caches.open(CACHE).then((cache) => cache.put(event.request, copy)).catch(() => {});
+        }
         return res;
       })
-      .catch(() => caches.match(event.request).then((hit) => hit || caches.match('/'))),
+      .catch(() => offlineFallback(event.request)),
   );
 });
