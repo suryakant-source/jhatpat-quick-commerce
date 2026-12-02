@@ -15,7 +15,7 @@ Then open http://localhost:3000 (set `PORT` to change it). The first start creat
 
 Other scripts:
 
-- `npm test` runs the 120 tests (pricing, catalog and CSV import, orders, payments and webhooks, cash ledger, cancel paths, rider dispatch, timeout sweep, HTTP security).
+- `npm test` runs the 138 tests (pricing, catalog and CSV import, orders, payments and webhooks, cash ledger, cancel paths, rider dispatch, timeout sweep, HTTP security).
 - `npm run lint` checks the code.
 - `npm run build` copies the front end into `dist/public`.
 

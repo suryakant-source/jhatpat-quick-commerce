@@ -182,7 +182,7 @@
       '<label>Unit<input name="unit" maxlength="40" required></label>' +
       '<div class="field-row"><label>MRP<input type="number" name="mrp" min="1" required></label>' +
       '<label>Price<input type="number" name="price" min="1" required></label></div>' +
-      '<label>Emoji (placeholder art)<input name="emoji" maxlength="8"></label>' +
+      '<label>Emoji (not shown in the app)<input name="emoji" maxlength="8"></label>' +
       '<label>Description<textarea name="description" rows="2" maxlength="300"></textarea></label>' +
       '<label><input type="checkbox" name="bestseller" value="1"> Bestseller</label>' +
       '<label><input type="checkbox" name="active" value="1" checked> Active</label>' +
@@ -266,8 +266,8 @@
       '<input type="hidden" name="id">' +
       '<label>Name<input name="name" maxlength="60" required></label>' +
       '<label>Slug<input name="slug" maxlength="40" required></label>' +
-      '<label>Emoji<input name="emoji" maxlength="8"></label>' +
-      '<label>Tint (#RRGGBB)<input name="tint" pattern="#[0-9a-fA-F]{6}" value="#E8F1EF"></label>' +
+      '<label>Emoji (not shown in the app)<input name="emoji" maxlength="8"></label>' +
+      '<label>Tint (#RRGGBB, not shown in the app)<input name="tint" pattern="#[0-9a-fA-F]{6}" value="#E9ECF7"></label>' +
       '<label>Sort order<input type="number" name="sort" value="0"></label>' +
       '<label><input type="checkbox" name="active" value="1" checked> Active</label>' +
       '<div class="btn-row"><button class="btn teal" type="submit">Save category</button></div></form></div>';
