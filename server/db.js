@@ -171,7 +171,7 @@ CREATE TABLE IF NOT EXISTS order_status_log (
   created_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS refunds (
+CREATE TABLE IF NOT EXISTS manual_refunds (
   id INTEGER PRIMARY KEY,
   order_id INTEGER NOT NULL REFERENCES orders(id),
   amount INTEGER NOT NULL,
@@ -182,20 +182,71 @@ CREATE TABLE IF NOT EXISTS refunds (
 CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_orders_store ON orders(store_id, status);
 CREATE INDEX IF NOT EXISTS idx_items_order ON order_items(order_id);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  gateway TEXT NOT NULL,
+  gateway_ref TEXT UNIQUE NOT NULL,
+  amount INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('created', 'captured', 'failed')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS refunds (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  payment_id INTEGER NOT NULL REFERENCES payments(id),
+  idempotency_key TEXT UNIQUE NOT NULL,
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'processed', 'failed')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS payment_events (
+  event_id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  gateway_ref TEXT NOT NULL DEFAULT '',
+  received_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cash_ledger (
+  id INTEGER PRIMARY KEY,
+  rider_id INTEGER NOT NULL REFERENCES riders(id),
+  day TEXT NOT NULL,
+  order_id INTEGER REFERENCES orders(id),
+  kind TEXT NOT NULL CHECK (kind IN ('collected', 'settled')),
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cash_rider_day ON cash_ledger(rider_id, day);
+CREATE INDEX IF NOT EXISTS idx_payments_order ON payments(order_id);
+CREATE INDEX IF NOT EXISTS idx_refunds_order ON refunds(order_id);
 `;
 
-// Columns added after a database may already exist. CREATE TABLE IF NOT EXISTS never adds
-// them, so each one is checked with PRAGMA and added with ALTER TABLE when missing.
-const ADDED_COLUMNS = {
-  riders: { lat: 'REAL', lng: 'REAL', location_at: 'INTEGER' },
-};
+// Columns added after the first release. CREATE TABLE above does not touch existing tables,
+// so each one is added here when missing. Existing orders are cash on delivery, hence the default.
+const ADDED_COLUMNS = [
+  ['orders', 'payment_status', "TEXT NOT NULL DEFAULT 'not_required'"],
+  ['orders', 'amount_paid', 'INTEGER NOT NULL DEFAULT 0'],
+  ['orders', 'refund_amount', 'INTEGER NOT NULL DEFAULT 0'],
+  ['orders', 'gateway_ref', 'TEXT'],
+  ['orders', 'offer_rider_id', 'INTEGER'],
+  ['orders', 'offer_expires_at', 'INTEGER'],
+  ['orders', 'offer_tried', "TEXT NOT NULL DEFAULT ''"],
+  ['riders', 'lat', 'REAL'],
+  ['riders', 'lng', 'REAL'],
+  ['riders', 'location_at', 'INTEGER'],
+];
 
-function addMissingColumns(db) {
-  for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
-    const present = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
-    for (const [name, type] of Object.entries(columns)) {
-      if (!present.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
-    }
+function migrate(db) {
+  for (const [table, column, definition] of ADDED_COLUMNS) {
+    const present = db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+    if (!present) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
 }
 
@@ -209,7 +260,7 @@ function openDatabase(file) {
     db.exec('PRAGMA journal_mode = WAL;');
   }
   db.exec(SCHEMA);
-  addMissingColumns(db);
+  migrate(db);
   return db;
 }
 

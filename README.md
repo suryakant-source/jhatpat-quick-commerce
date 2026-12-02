@@ -15,7 +15,7 @@ Then open http://localhost:3000 (set `PORT` to change it). The first start creat
 
 Other scripts:
 
-- `npm test` runs the 44 tests (pricing, catalog and CSV import, orders).
+- `npm test` runs the 138 tests (pricing, catalog and CSV import, orders, payments and webhooks, cash ledger, cancel paths, rider dispatch, timeout sweep, HTTP security).
 - `npm run lint` checks the code.
 - `npm run build` copies the front end into `dist/public`.
 
@@ -41,10 +41,19 @@ Other scripts:
 - Admin: orders board with status changes, products, CSV import, categories, per-store stock, coupons, stores and delivery radius, daily report, riders.
 - Stock is per store. A customer is served by the nearest active store within its radius.
 
+## Payments and settings
+
+- Cash on delivery is the default. Online payment goes through a gateway adapter behind one interface (`server/domain/payments/`). Only the demo gateway (`mock`) is built. Real provider adapters are not built yet.
+- The demo gateway is refused when `NODE_ENV=production` unless `ALLOW_MOCK_PAYMENTS=1` is set.
+- Payment webhooks are signed (HMAC-SHA256, 5 minute tolerance) and de-duplicated by event id.
+- Copy `.env.example` to `.env` for local values. Never commit real keys. `.env` is ignored by git.
+- Timeouts (payment, store accept and pack, rider search and pickup, offer length) are set by the `*_MIN` and `RIDER_OFFER_SEC` variables. See `.env.example`.
+- Refunds are queued on cancel and sent by the timer. Cash collected by riders is tracked per rider per day (IST) and can be settled by an admin.
+
 ## What is fake or missing
 
-- No payment gateway. Only cash on delivery. No refunds are moved.
-- The customer login code is always 123456. The login response includes it as a dev aid. There is no SMS.
+- Online payment is only a demo gateway. No real gateway is connected, and no real refund is moved.
+- The customer login code is always 123456. In development the login response includes it as a dev aid (it is hidden when `NODE_ENV=production`). There is no SMS.
 - No live rider map or GPS tracking. Tracking shows the order status steps only.
 - Staff and customer passwords and codes are demo values. Change them before any real use.
 - No push notifications and no real address search. Areas are a fixed list.

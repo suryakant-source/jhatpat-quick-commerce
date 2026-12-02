@@ -62,7 +62,7 @@ test('migration adds rider location columns to an older riders table', () => {
   const { db } = setup();
   const cols = db.prepare('PRAGMA table_info(riders)').all().map((c) => c.name);
   for (const name of ['lat', 'lng', 'location_at']) assert.ok(cols.includes(name), `missing ${name}`);
-  assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'refunds'").get());
+  assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'manual_refunds'").get());
 });
 
 test('admin reassigns a packed order to a rider, then moves it to another rider before pickup', () => {
@@ -110,7 +110,7 @@ test('refund is recorded only on delivered orders and cannot exceed the bill', (
   assert.throws(() => ops.adminRefund(db, id, { amount: total, reason: 'Again' }), (err) => err.code === 'refund_too_large');
   const row = db.prepare('SELECT refund_status FROM orders WHERE id = ?').get(id);
   assert.equal(row.refund_status, 'refunded');
-  assert.equal(db.prepare('SELECT SUM(amount) AS n FROM refunds WHERE order_id = ?').get(id).n, 10);
+  assert.equal(db.prepare('SELECT SUM(amount) AS n FROM manual_refunds WHERE order_id = ?').get(id).n, 10);
 });
 
 test('store replaces an out-of-stock item with a cheaper product in the same category', () => {
