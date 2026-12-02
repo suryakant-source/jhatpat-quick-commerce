@@ -7,7 +7,10 @@
   var money = JH.money;
   var app = document.getElementById('app');
   var cartbar = document.getElementById('cartbar');
-  var DEFAULT_TINT = '#E8F1EF';
+  var icon = window.JHIcon;
+  var CAT_ICON = { 'dairy-eggs': 'milk', staples: 'wheat', 'breakfast-bakery': 'croissant', snacks: 'cookie', beverages: 'cup-soda', instant: 'soup', 'personal-care': 'droplets', 'home-care': 'spray-can' };
+  var BANNER_ICON = ['milk', 'ticket-percent', 'popcorn'];
+  var BANNER_TONE = ['b-indigo', 'b-vermilion', 'b-ochre'];
   var RECENT_MAX = 5;
   var REASON_TEXT = {
     customer_cancelled: 'Cancelled by you',
@@ -68,9 +71,10 @@
     return typeof p.free_qty === 'number' ? Math.max(0, p.free_qty) : 20;
   }
 
-  function tintOf(p) {
-    var c = state.categories[p.category_id];
-    return (c && c.tint) || DEFAULT_TINT;
+  // Product art is a category icon on a flat tile. Server emoji and tints are not shown.
+  function artIcon(categoryId) {
+    var c = state.categories[categoryId];
+    return icon(CAT_ICON[c && c.slug] || 'package');
   }
 
   function cartCount() {
@@ -97,7 +101,7 @@
 
   function topBar(title, showBack) {
     var back = showBack === false ? '' :
-      '<button class="icon-btn" data-act="back" aria-label="Back">&larr;</button>';
+      '<button class="icon-btn" data-act="back" aria-label="Back">' + icon('chevron-left') + '</button>';
     return '<header class="topbar">' + back +
       '<div class="brand"><strong>' + esc(title) + '</strong></div><span class="spacer"></span></header>';
   }
@@ -127,9 +131,9 @@
       return '<button class="add-btn" data-act="add" data-pid="' + p.id + '">ADD</button>';
     }
     return '<div class="stepper' + (small ? ' small-step' : '') + '">' +
-      '<button data-act="dec" data-pid="' + p.id + '" aria-label="Remove one">-</button>' +
+      '<button data-act="dec" data-pid="' + p.id + '" aria-label="Remove one">' + icon('minus') + '</button>' +
       '<span>' + qty + '</span>' +
-      '<button data-act="inc" data-pid="' + p.id + '" aria-label="Add one"' + (qty >= cap ? ' disabled' : '') + '>+</button></div>';
+      '<button data-act="inc" data-pid="' + p.id + '" aria-label="Add one"' + (qty >= cap ? ' disabled' : '') + '>' + icon('plus') + '</button></div>';
   }
 
   function cardHtml(p) {
@@ -137,7 +141,7 @@
     return '<div class="card">' +
       (p.bestseller ? '<span class="badge">Bestseller</span>' : '') +
       '<a class="card-link" href="#/p/' + p.id + '">' +
-      '<div class="art" style="background:' + esc(tintOf(p)) + '">' + esc(p.emoji) + '</div>' +
+      '<div class="art">' + artIcon(p.category_id) + '</div>' +
       '<div class="name">' + esc(p.name) + '</div>' +
       '<div class="unit">' + esc(p.unit) + '</div></a>' +
       '<div class="price-line"><span class="price">' + money(p.price) + '</span>' +
@@ -161,7 +165,7 @@
     if (show) {
       var priced = Object.keys(state.cart).every(function (k) { return Boolean(state.products[k]); });
       cartbar.innerHTML = '<span class="lhs"><strong>' + n + ' item' + (n > 1 ? 's' : '') + '</strong>' +
-        (priced ? '<small>Subtotal ' + money(cartSubtotal()) + '</small>' : '') + '</span><span>View cart</span>';
+        (priced ? '<small>Subtotal ' + money(cartSubtotal()) + '</small>' : '') + '</span><span class="go">View cart' + icon('chevron-right') + '</span>';
     }
   }
 
@@ -220,9 +224,9 @@
         '<span class="name">' + esc(a.name) + '</span><small>' + esc(sub) + '</small></button>';
     }).join('');
     app.innerHTML = topBar(first ? 'Choose your area' : 'Choose area', !first) +
-      '<p class="muted">Pick the area you want groceries delivered to. This decides the nearest store and delivery time.</p>' +
+      '<div class="section"><p class="muted">Pick the area you want groceries delivered to. This decides the nearest store and delivery time.</p>' +
       '<button class="btn teal" data-act="use-geo">Use my current location</button>' +
-      '<div class="panel">' + list + '</div>';
+      '<div class="panel">' + list + '</div></div>';
   }
 
   function waitlistBlock(area) {
@@ -272,15 +276,15 @@
     }
     var again = await orderAgainHtml();
     if (my !== seq) return;
-    var banners = (data.banners || []).map(function (b) {
-      return '<div class="banner" style="background:' + esc(b.color) + '"><div><div class="big">' + esc(b.title) +
-        '</div><div>' + esc(b.subtitle) + '</div></div><div class="emoji">' + esc(b.emoji) + '</div></div>';
+    var banners = (data.banners || []).map(function (b, i) {
+      return '<div class="banner ' + BANNER_TONE[i % BANNER_TONE.length] + '"><div><div class="big">' + esc(b.title) +
+        '</div><div class="sub">' + esc(b.subtitle) + '</div></div><span class="emblem">' + icon(BANNER_ICON[i % BANNER_ICON.length]) + '</span></div>';
     }).join('');
     var dots = (data.banners || []).length > 1 ? '<div class="dots" aria-hidden="true">' +
       data.banners.map(function (b, i) { return '<span' + (i ? '' : ' class="on"') + '></span>'; }).join('') + '</div>' : '';
     var tiles = (data.categories || []).map(function (c) {
       return '<a class="tile" href="#/c/' + esc(c.slug) + '">' +
-        '<span class="ico" style="background:' + esc(c.tint) + '">' + esc(c.emoji) + '</span><span>' + esc(c.name) + '</span></a>';
+        '<span class="tile-ico">' + icon(CAT_ICON[c.slug] || 'package') + '</span><span>' + esc(c.name) + '</span></a>';
     }).join('');
     var bestsellers = (data.products || []).filter(function (p) { return p.bestseller; });
     var sections = '';
@@ -294,7 +298,7 @@
       sections += '<section class="section"><div class="row-head"><h2>' + esc(c.name) +
         '</h2><a class="muted small" href="#/c/' + esc(c.slug) + '">See all</a></div><div class="row">' + items.map(cardHtml).join('') + '</div></section>';
     });
-    html += '<form id="f-search" class="search-form"><label class="search"><input type="search" id="q" placeholder="Search atta, dal, milk, soap" autocomplete="off"></label></form>' +
+    html += '<form id="f-search" class="search-form"><label class="search">' + icon('search') + '<input type="search" id="q" aria-label="Search groceries" placeholder="Search atta, dal, milk, soap" autocomplete="off"></label></form>' +
       '<div id="suggest"></div>' +
       '<div id="results" class="grid" hidden></div>' +
       '<div id="sections">' + again + '<div class="banners">' + banners + '</div>' + dots +
@@ -333,19 +337,19 @@
       return '<li><button data-act="recent" data-name="' + esc(n) + '">' + esc(n) + '</button></li>';
     }).join('') + '</ul>' : '';
     results.innerHTML = list.length ? list.map(cardHtml).join('') :
-      '<div class="state-box"><h2>Nothing found for "' + esc(text) + '"</h2><p class="muted">Try a shorter word, like atta or milk.</p></div>';
+      '<div class="state-box"><h2>No match for "' + esc(text) + '"</h2><p class="muted">Try a shorter word, like atta, dal or milk.</p></div>';
     results.hidden = false;
     sections.hidden = true;
   }
 
   async function renderCategory(my, slug) {
     if (!state.loc) return renderLocation(my, true);
-    app.innerHTML = topBar('Loading', true) + '<div class="sk sk-line"></div><div class="sk-row">' + '<div class="sk"></div>'.repeat(4) + '</div>';
+    app.innerHTML = topBar('Category', true) + '<div class="sk sk-line"></div><div class="sk-row">' + '<div class="sk"></div>'.repeat(4) + '</div>';
     if (!(await loadCatalog(my))) return;
     var cat = (state.catalog.categories || []).filter(function (c) { return c.slug === slug; })[0];
     if (!state.catalog.serviceable || !cat) {
       app.innerHTML = topBar('Category', true) + '<div class="state-box"><h2>Category not available</h2>' +
-        '<p class="muted">We could not find this category here.</p><button class="btn teal retry" data-act="home">Home</button></div>';
+        '<p class="muted">We could not find this category here.</p><button class="btn retry" data-act="home">Go home</button></div>';
       return;
     }
     if (state.brand.slug !== slug) state.brand = { slug: slug, name: '' };
@@ -391,15 +395,15 @@
       return cardHtml(s);
     }).join('');
     app.innerHTML = topBar(p.name, true) +
-      '<div class="art-big" style="background:' + esc(tintOf(p)) + '">' + esc(p.emoji) + '</div>' +
-      '<div class="muted small">' + esc(p.brand || '') + '</div>' +
+      '<div class="art-big">' + artIcon(p.category_id) + '</div>' +
+      '<div class="section"><div class="muted small">' + esc(p.brand || '') + '</div>' +
       '<h1>' + esc(p.name) + '</h1>' +
       '<div class="muted">' + esc(p.unit) + '</div>' + variants +
       '<div class="price-line"><span class="price">' + money(p.price) + '</span>' +
       (off ? ' <span class="mrp">' + money(p.mrp) + '</span> <span class="off">' + off + '% off</span>' : '') + '</div>' +
       '<div class="track-note">' + esc(stockNote) + '</div>' +
       '<div class="stepper-slot" data-pid="' + p.id + '">' + stepperHtml(p) + '</div>' +
-      '<p>' + esc(p.description || '') + '</p>' +
+      '<p>' + esc(p.description || '') + '</p></div>' +
       (similar ? '<div class="section"><div class="row-head"><h2>Similar items</h2></div><div class="row">' + similar + '</div></div>' : '');
   }
 
@@ -445,8 +449,8 @@
     var ids = Object.keys(state.cart);
     if (!ids.length) {
       app.innerHTML = topBar('Cart', true) +
-        '<div class="state-box"><h2>Your cart is empty</h2><p class="muted">Add some groceries to get started.</p>' +
-        '<button class="btn teal" data-act="home">Shop now</button></div>';
+        '<div class="state-box"><h2>Your cart is empty</h2><p class="muted">Add groceries from any shelf and they will wait here.</p>' +
+        '<button class="btn" data-act="home">Browse groceries</button></div>';
       return;
     }
     app.innerHTML = topBar('Cart', true) + '<div class="sk sk-line"></div><div class="sk-row"><div class="sk"></div><div class="sk"></div></div>';
@@ -475,7 +479,7 @@
         free_qty: typeof l.availableQty === 'number' ? l.availableQty : 20,
       };
       return '<div class="list-item' + (l.available ? '' : ' item-line removed') + '">' +
-        '<div class="thumb">' + esc(l.emoji) + '</div>' +
+        '<div class="thumb">' + artIcon((state.products[l.productId] || {}).category_id) + '</div>' +
         '<div class="grow"><strong>' + esc(l.name) + '</strong><div class="muted small">' + esc(l.unit) + '</div>' +
         (l.available ? '' : '<div class="pill bad">' + esc(reasonText(l)) + '</div>') + '</div>' +
         '<div>' + money(l.price * l.qty) + '</div>' +
@@ -512,7 +516,7 @@
 
     app.innerHTML = topBar('Cart', true) +
       '<div class="panel">' + lines + '</div>' +
-      '<div class="field-row cart-pad"><input type="text" id="coupon-in" value="' + esc(state.coupon) + '" placeholder="Coupon code" maxlength="20">' +
+      '<div class="field-row cart-pad"><input type="text" id="coupon-in" value="' + esc(state.coupon) + '" placeholder="Enter coupon code" maxlength="20" aria-label="Coupon code">' +
       '<button class="btn small" data-act="apply-coupon">Apply</button>' +
       (state.coupon ? '<button class="btn ghost small" data-act="remove-coupon">Remove</button>' : '') + '</div>' +
       (couponNote ? '<p class="muted small cart-pad">' + esc(couponNote) + '</p>' : '') +
@@ -529,7 +533,7 @@
       app.innerHTML = topBar('Login', true) +
         '<p class="demo-note">Demo login. No real SMS is sent.</p>' +
         '<form id="f-phone" class="panel"><label>Mobile number' +
-        '<input type="tel" name="phone" inputmode="numeric" maxlength="10" placeholder="10 digit number" required></label>' +
+        '<input type="tel" name="phone" inputmode="numeric" maxlength="10" placeholder="10-digit mobile number" required></label>' +
         '<button class="btn teal" type="submit">Send code</button></form>';
       return;
     }
@@ -555,7 +559,7 @@
         '</div>';
     }).join('');
     app.innerHTML = topBar('My orders', true) +
-      (list || '<div class="state-box"><h2>No orders yet</h2><p class="muted">Your orders will show up here.</p><button class="btn teal" data-act="home">Shop now</button></div>') +
+      (list || '<div class="state-box"><h2>No orders yet</h2><p class="muted">Your orders will show up here after you place one.</p><button class="btn" data-act="home">Browse groceries</button></div>') +
       '<button class="btn ghost" data-act="logout">Logout</button>';
   }
 
