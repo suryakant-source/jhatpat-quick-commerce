@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const express = require('express');
-const { AppError, badRequest, notFound, forbidden } = require('./domain/errors');
+const { AppError, badRequest, notFound, forbidden, conflict } = require('./domain/errors');
 const { createSession, sessionFor, deleteSession, verifyPassword } = require('./domain/auth');
 const { nearestStore } = require('./domain/geo');
 const { TAX_PERCENT, FREE_DELIVERY_ABOVE, DELIVERY_FEE, HANDLING_FEE, MAX_TIP, TIP_OPTIONS } = require('./domain/pricing');
@@ -10,10 +10,27 @@ const { CANCEL_REASONS, STATUSES } = require('./domain/stateMachine');
 const catalog = require('./domain/catalog');
 const orders = require('./domain/orders');
 const seedData = require('./domain/seedData');
+const cash = require('./domain/cash');
+const ledger = require('./domain/payments/ledger');
+const paymentEvents = require('./domain/paymentEvents');
+const lifecycle = require('./domain/lifecycle');
+const { policyFromEnv } = require('./domain/policy');
+const { createLimiter } = require('./domain/rateLimit');
+const { SIGNATURE_HEADER } = require('./domain/payments/webhook');
+const { securityHeaders, bodyShapeGuard } = require('./middleware');
 const { tx } = require('./db');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const OTP_MINUTES = 5;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+// Default limits. Tests pass smaller ones through createApp's `limits` option.
+const DEFAULT_LIMITS = {
+  otpPhone: { windowMs: 10 * 60000, max: 5 }, // codes asked per phone number
+  otpIp: { windowMs: 10 * 60000, max: 20 }, // codes asked per network address
+  otpVerify: { windowMs: 10 * 60000, max: 5 }, // wrong or right code tries per phone number
+  staffLogin: { windowMs: 15 * 60000, max: 10 }, // staff login tries per address and username
+};
 
 function wrap(fn) {
   return (req, res, next) => {
@@ -44,13 +61,57 @@ function locationFrom(source) {
   return { lat, lng };
 }
 
-function createApp(db, { demoOtp = '123456', log = console.log } = {}) {
+// Refuses the request with 429 when the key has used up its allowance in the current window.
+function throttle(res, limiter, key, message) {
+  const r = limiter.hit(key);
+  if (!r.allowed) {
+    res.set('Retry-After', String(r.retryAfterSec));
+    throw new AppError(429, 'too_many_requests', message, { retryAfterSec: r.retryAfterSec });
+  }
+}
+
+function dayParam(value) {
+  if (value === undefined || value === '') return cash.istDay(Date.now());
+  if (!DAY_RE.test(String(value))) throw badRequest('invalid_day', 'Day must look like 2026-12-01');
+  return String(value);
+}
+
+// gateway: payment gateway from server/domain/payments (null means cash on delivery only).
+// exposeDemoOtp: include the login code in the response and the log. Only for local demos.
+function createApp(db, {
+  demoOtp = '123456',
+  log = console.log,
+  gateway = null,
+  exposeDemoOtp = false,
+  limits = {},
+} = {}) {
+  const lim = { ...DEFAULT_LIMITS, ...limits };
+  const otpPhone = createLimiter(lim.otpPhone);
+  const otpIp = createLimiter(lim.otpIp);
+  const otpVerify = createLimiter(lim.otpVerify);
+  const staffLogin = createLimiter(lim.staffLogin);
+
   const app = express();
   app.disable('x-powered-by');
+  app.use(securityHeaders);
+
+  // Gateway webhooks: the raw bytes are needed to check the signature, so this route
+  // is registered before the JSON parser.
+  app.post('/api/webhooks/payments', express.raw({ type: '*/*', limit: '64kb' }), (req, res, next) => {
+    try {
+      if (!gateway) throw notFound('Route');
+      const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
+      res.json(paymentEvents.handleWebhook(db, gateway, raw, req.get(SIGNATURE_HEADER), Date.now()));
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.use(express.json({ limit: '200kb' }));
   app.use(express.text({ type: ['text/csv', 'text/plain'], limit: '1mb' }));
 
   const api = express.Router();
+  api.use(bodyShapeGuard);
 
   const staffRow = (req, role) => {
     const session = sessionFor(db, req, role);
@@ -110,20 +171,27 @@ function createApp(db, { demoOtp = '123456', log = console.log } = {}) {
 
   api.post('/auth/otp', wrap((req, res) => {
     const phone = normalisePhone(req.body?.phone);
+    throttle(res, otpIp, req.ip || 'unknown', 'Too many code requests from this network. Try again later.');
+    throttle(res, otpPhone, phone, 'Too many codes asked for this number. Try again later.');
     const expires = Date.now() + OTP_MINUTES * 60000;
     db.prepare(`INSERT INTO otps (phone, code, expires_at) VALUES (?, ?, ?)
       ON CONFLICT(phone) DO UPDATE SET code = excluded.code, expires_at = excluded.expires_at`)
       .run(phone, demoOtp, expires);
-    log(`[demo] login code for ...${phone.slice(-4)} is ${demoOtp} (fake OTP, dev only)`);
-    res.json({ sent: true, expiresInMin: OTP_MINUTES, demoOtp });
+    if (exposeDemoOtp) {
+      log(`[demo] login code for ...${phone.slice(-4)} is ${demoOtp} (fake OTP, dev only)`);
+      return res.json({ sent: true, expiresInMin: OTP_MINUTES, demoOtp });
+    }
+    return res.json({ sent: true, expiresInMin: OTP_MINUTES });
   }));
 
   api.post('/auth/verify', wrap((req, res) => {
     const phone = normalisePhone(req.body?.phone);
+    throttle(res, otpVerify, phone, 'Too many wrong code tries. Ask for a new code after a few minutes.');
     const otp = String(req.body?.otp || '').trim();
     const row = db.prepare('SELECT * FROM otps WHERE phone = ?').get(phone);
     if (!row || row.expires_at < Date.now()) throw badRequest('otp_expired', 'Code expired. Ask for a new one.');
     if (otp !== row.code) throw badRequest('otp_wrong', 'That code is not correct');
+    otpVerify.reset(phone);
     const name = catalog.text(req.body?.name, 'Name', { max: 60 });
     const token = tx(db, () => {
       db.prepare('DELETE FROM otps WHERE phone = ?').run(phone);
@@ -147,12 +215,15 @@ function createApp(db, { demoOtp = '123456', log = console.log } = {}) {
   }));
 
   api.post('/staff/login', wrap((req, res) => {
-    const username = String(req.body?.username || '').trim().toLowerCase();
-    const password = String(req.body?.password || '');
+    const username = String(req.body?.username || '').trim().toLowerCase().slice(0, 60);
+    const password = String(req.body?.password || '').slice(0, 200);
+    const key = `${req.ip || 'unknown'}|${username}`;
+    throttle(res, staffLogin, key, 'Too many login tries. Wait a few minutes and try again.');
     const staff = db.prepare('SELECT * FROM staff WHERE username = ?').get(username);
     if (!staff || !verifyPassword(password, staff.password_hash)) {
       throw new AppError(401, 'bad_login', 'Username or password is wrong');
     }
+    staffLogin.reset(key);
     const token = createSession(db, staff.role, staff.id);
     res.json({ token, role: staff.role, name: staff.name });
   }));
@@ -206,8 +277,20 @@ function createApp(db, { demoOtp = '123456', log = console.log } = {}) {
   }));
 
   api.post('/orders', wrap((req, res) => {
-    const view = orders.placeOrder(db, customerId(req), req.body);
+    const view = orders.placeOrder(db, customerId(req), req.body, Date.now(), { gateway });
     res.status(201).json(view);
+  }));
+
+  // Demo only: "pay now" in the app. The mock gateway reports the result as a signed webhook.
+  api.post('/orders/:id/pay-mock', wrap((req, res) => {
+    const cid = customerId(req);
+    const id = numericId(req.params.id);
+    if (!gateway || gateway.name !== 'mock') throw notFound('Route');
+    orders.getOrderForCustomer(db, cid, id);
+    paymentEvents.completeMockPayment(db, gateway, {
+      orderId: id, outcome: String(req.body?.outcome || ''), now: Date.now(),
+    });
+    res.json(orders.getOrderForCustomer(db, cid, id));
   }));
 
   api.get('/orders', wrap((req, res) => {
@@ -279,6 +362,10 @@ function createApp(db, { demoOtp = '123456', log = console.log } = {}) {
 
   api.get('/rider/state', wrap((req, res) => {
     res.json(riderState(riderId(req)));
+  }));
+
+  api.get('/rider/cash', wrap((req, res) => {
+    res.json(cash.riderCash(db, riderId(req), dayParam(req.query.day)));
   }));
 
   api.post('/rider/online', wrap((req, res) => {
@@ -453,6 +540,30 @@ function createApp(db, { demoOtp = '123456', log = console.log } = {}) {
   api.get('/admin/riders', wrap((req, res) => {
     adminCheck(req);
     res.json({ riders: db.prepare('SELECT id, name, online FROM riders ORDER BY id').all() });
+  }));
+
+  api.get('/admin/cash', wrap((req, res) => {
+    adminCheck(req);
+    const day = dayParam(req.query.day);
+    res.json({ day, riders: cash.balances(db, day) });
+  }));
+
+  api.post('/admin/cash/settle', wrap((req, res) => {
+    adminCheck(req);
+    res.json(cash.settle(db, {
+      riderId: numericId(req.body?.riderId), day: req.body?.day, amount: req.body?.amount, now: Date.now(),
+    }));
+  }));
+
+  api.post('/admin/refunds/settle', wrap((req, res) => {
+    adminCheck(req);
+    if (!gateway) throw conflict('no_gateway', 'No payment gateway is set up');
+    res.json({ confirmed: ledger.settleRefunds(db, gateway, Date.now()) });
+  }));
+
+  api.post('/admin/lifecycle/sweep', wrap((req, res) => {
+    adminCheck(req);
+    res.json(lifecycle.sweep(db, { gateway, now: Date.now(), policy: policyFromEnv() }));
   }));
 
   app.use('/api', api);
