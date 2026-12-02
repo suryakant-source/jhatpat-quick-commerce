@@ -1,0 +1,22 @@
+{
+  "name": "jhatpat-demo",
+  "version": "1.0.0",
+  "description": "Jhatpat: demo grocery quick-commerce PWA for Bhubaneswar (customer app, store picker, rider, admin)",
+  "main": "server/index.js",
+  "private": true,
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "seed": "node --disable-warning=ExperimentalWarning server/seed.js",
+    "test": "node --test --disable-warning=ExperimentalWarning tests/*.test.js",
+    "lint": "node scripts/lint.js",
+    "build": "node scripts/build.js"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "express": "^4.22.3"
+  }
+}

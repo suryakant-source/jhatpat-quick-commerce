@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Jhatpat logo">
+  <rect width="512" height="512" rx="112" fill="#0E5E57"/>
+  <path d="M150 190h212l-18 230a26 26 0 0 1-26 24H194a26 26 0 0 1-26-24z" fill="#FF7A1A"/>
+  <path d="M196 190v-26a60 60 0 0 1 120 0v26" fill="none" stroke="#FFF8F0" stroke-width="22" stroke-linecap="round"/>
+  <path d="M256 258l10 24 24 10-24 10-10 24-10-24-24-10 24-10z" fill="#FFF8F0"/>
+  <circle cx="392" cy="128" r="22" fill="#FFD166"/>
+</svg>

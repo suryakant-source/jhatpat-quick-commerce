@@ -1,0 +1,15 @@
+{
+  "name": "Jhatpat (demo)",
+  "short_name": "Jhatpat",
+  "description": "Demo grocery delivery app for Bhubaneswar. Fake payments and fake OTP.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FFF8F0",
+  "theme_color": "#0E5E57",
+  "icons": [
+    { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
