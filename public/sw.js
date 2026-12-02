@@ -1,5 +1,5 @@
 /* Jhatpat service worker: caches the app shell so it opens offline, and always goes to the network for /api. */
-const VERSION = 'v3';
+const VERSION = 'v4';
 const CACHE = 'jhatpat-shell-' + VERSION;
 const SHELL = [
   '/',
