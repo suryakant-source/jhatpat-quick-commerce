@@ -171,10 +171,33 @@ CREATE TABLE IF NOT EXISTS order_status_log (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS refunds (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  amount INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_orders_store ON orders(store_id, status);
 CREATE INDEX IF NOT EXISTS idx_items_order ON order_items(order_id);
 `;
+
+// Columns added after a database may already exist. CREATE TABLE IF NOT EXISTS never adds
+// them, so each one is checked with PRAGMA and added with ALTER TABLE when missing.
+const ADDED_COLUMNS = {
+  riders: { lat: 'REAL', lng: 'REAL', location_at: 'INTEGER' },
+};
+
+function addMissingColumns(db) {
+  for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
+    const present = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+    for (const [name, type] of Object.entries(columns)) {
+      if (!present.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+    }
+  }
+}
 
 function openDatabase(file) {
   if (file !== ':memory:') {
@@ -186,6 +209,7 @@ function openDatabase(file) {
     db.exec('PRAGMA journal_mode = WAL;');
   }
   db.exec(SCHEMA);
+  addMissingColumns(db);
   return db;
 }
 
