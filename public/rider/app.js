@@ -6,6 +6,7 @@
   var JH = window.JH;
   var esc = JH.esc;
   var money = JH.money;
+  var icon = window.JHIcon;
   var root = document.getElementById('app');
   var S = { rider: null, earnings: null, available: [], mine: [], timer: null, knownAvailable: {}, firstLoad: true };
   var POLL_MS = 6000;
@@ -19,10 +20,10 @@
     root.innerHTML = '<header class="topbar"><div class="brand"><img src="/icons/icon.svg" alt="" width="32" height="32">' +
       '<strong>Jhatpat rider (demo)</strong></div></header>' +
       '<div class="panel"><form id="f-login"><h2>Rider login</h2>' +
-      '<p class="demo-note">Demo only. Demo logins are listed in the README.</p>' +
+      '<p class="demo-note">Demo sign-in only. Test rider logins are listed in the README.</p>' +
       '<label>Username<input name="username" autocomplete="username" required></label>' +
       '<label>Password<input type="password" name="password" autocomplete="current-password" required></label>' +
-      '<button class="btn teal" type="submit">Login</button>' +
+      '<button class="btn teal" type="submit">Log in</button>' +
       (message ? '<p class="error">' + esc(message) + '</p>' : '') + '</form></div>';
   }
 
@@ -41,13 +42,13 @@
     if (!mine) {
       body = '<div class="btn-row"><button class="btn teal" data-act="accept" data-id="' + o.id + '">Accept order</button></div>';
     } else if (o.status === 'rider_assigned') {
-      body = '<label>Pickup code from store<input inputmode="numeric" maxlength="4" pattern="[0-9]{4}" id="pc-' + o.id + '" placeholder="4 digits"></label>' +
+      body = '<label>Pickup code from store<input inputmode="numeric" maxlength="4" pattern="[0-9]{4}" id="pc-' + o.id + '" placeholder="4-digit code"></label>' +
         '<div class="btn-row"><button class="btn teal" data-act="pickup" data-id="' + o.id + '">Picked up</button>' +
-        '<button class="btn ghost" data-act="drop" data-id="' + o.id + '">Give back</button></div>';
+        '<button class="btn ghost" data-act="drop" data-id="' + o.id + '">Return to store</button></div>';
     } else if (o.status === 'picked_up') {
       body = '<div class="btn-row"><button class="btn teal" data-act="start" data-id="' + o.id + '">Start delivery</button></div>';
     } else if (o.status === 'on_the_way') {
-      body = '<label>Customer delivery code<input inputmode="numeric" maxlength="4" pattern="[0-9]{4}" id="ot-' + o.id + '" placeholder="4 digits"></label>' +
+      body = '<label>Customer delivery code<input inputmode="numeric" maxlength="4" pattern="[0-9]{4}" id="ot-' + o.id + '" placeholder="4-digit code"></label>' +
         '<label>Cash collected (rupees)<input inputmode="numeric" id="cc-' + o.id + '" value="' + (o.bill ? o.bill.grandTotal : '') + '"></label>' +
         '<div class="btn-row"><button class="btn teal" data-act="deliver" data-id="' + o.id + '">Mark delivered</button></div>';
     }
@@ -72,7 +73,7 @@
     var r = S.rider;
     var sharing = r.location ? 'Location shared with the store.' : 'Location not shared yet. Allow location to get nearby orders.';
     app.innerHTML = '<header class="topbar"><div class="brand"><strong>' + esc(r.name) + '</strong></div>' +
-      '<span class="spacer"></span><button class="chip-btn" data-act="logout">Logout</button></header>' +
+      '<span class="spacer"></span><button class="chip-btn" data-act="logout">' + icon('log-out') + 'Log out</button></header>' +
       '<section class="panel"><label class="toggle"><input type="checkbox" id="online"' + (r.online ? ' checked' : '') + '> ' +
       (r.online ? 'You are online' : 'You are offline') + '</label>' +
       '<p class="small muted">Turn on to see packed orders waiting for pickup.</p>' +
@@ -105,7 +106,7 @@
     } catch (e) {
       if (e.status === 401 || e.status === 403) {
         JH.setToken('rider', '');
-        return loginView(e.status === 403 ? 'This login is not a rider login.' : 'Please login again.');
+        return loginView(e.status === 403 ? 'This login is not a rider login.' : 'Please log in again.');
       }
       JH.toast(e.message, 'bad');
     }
@@ -149,16 +150,16 @@
     var path = '/rider/orders/' + id + '/' + name;
     if (name === 'pickup') {
       body.code = inputVal('pc-' + id);
-      if (!/^\d{4}$/.test(body.code)) return JH.toast('Enter the 4 digit pickup code', 'bad');
+      if (!/^\d{4}$/.test(body.code)) return JH.toast('Enter the 4-digit pickup code', 'bad');
     }
     if (name === 'deliver') {
       body.otp = inputVal('ot-' + id);
       body.cashCollected = Number(inputVal('cc-' + id));
-      if (!/^\d{4}$/.test(body.otp)) return JH.toast('Enter the 4 digit delivery code', 'bad');
+      if (!/^\d{4}$/.test(body.otp)) return JH.toast('Enter the 4-digit delivery code', 'bad');
     }
     try {
       await api(path, { method: 'POST', body: body });
-      JH.toast(name === 'deliver' ? 'Delivered' : 'Done');
+      JH.toast(name === 'deliver' ? 'Delivered' : 'Saved');
       await load();
     } catch (e) {
       JH.toast(e.message, 'bad');

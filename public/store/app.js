@@ -21,11 +21,11 @@
     stopPolling();
     root.innerHTML = '<header class="topbar"><div class="brand"><img src="/icons/icon.svg" alt="" width="32" height="32">' +
       '<strong>Jhatpat store (demo)</strong></div></header>' +
-      '<div class="panel"><form id="f-login"><h2>Store login</h2>' +
+      '<div class="panel"><form id="f-login"><h2>Log in to the store</h2>' +
       '<p class="demo-note">Demo only. Demo logins are listed in the README.</p>' +
       '<label>Username<input name="username" autocomplete="username" required></label>' +
       '<label>Password<input type="password" name="password" autocomplete="current-password" required></label>' +
-      '<button class="btn teal" type="submit">Login</button>' +
+      '<button class="btn teal" type="submit">Log in</button>' +
       (message ? '<p class="error">' + esc(message) + '</p>' : '') + '</form></div>';
   }
 
@@ -43,8 +43,8 @@
   function actionsFor(o) {
     var out = [];
     if (o.status === 'placed') out.push(['accept', 'Accept order', 'teal']);
-    if (o.status === 'packing') out.push(['packed', 'Mark packed', 'teal']);
-    if (o.status === 'placed' || o.status === 'packing') out.push(['cancel', 'Cancel (no stock)', 'danger']);
+    if (o.status === 'packing') out.push(['packed', 'Mark as packed', 'teal']);
+    if (o.status === 'placed' || o.status === 'packing') out.push(['cancel', 'Cancel order (no stock)', 'danger']);
     return out;
   }
 
@@ -59,7 +59,7 @@
       var diff = p.refundDifference;
       var note = diff > 0 ? ' - refund ' + money(diff) : (diff < 0 ? ' - extra ' + money(-diff) : '');
       return '<button class="btn small teal" data-act="replace-pick" data-id="' + o.id + '" data-item="' + it.id +
-        '" data-pid="' + p.id + '">' + esc((p.emoji || '') + ' ' + p.name + ' (' + p.unit + ') ' + money(p.price) + note) + '</button> ';
+        '" data-pid="' + p.id + '">' + esc(p.name + ' (' + p.unit + ') ' + money(p.price) + note) + '</button> ';
     }).join('') + '<div class="btn-row"><button class="btn small ghost" data-act="replace-close">Close</button></div></div>';
   }
 
@@ -71,7 +71,7 @@
       var right = '';
       if (it.removed) right = '<span class="small">Removed: ' + esc(it.removeReason || 'out of stock') + '</span>' +
         (canEdit ? ' <button class="btn small ghost" data-act="replace-open" data-id="' + o.id + '" data-item="' + it.id + '">Replace</button>' : '');
-      else if (canRemove) right = '<button class="btn small danger" data-act="remove" data-id="' + o.id + '" data-item="' + it.id + '">Out of stock</button>';
+      else if (canRemove) right = '<button class="btn small danger" data-act="remove" data-id="' + o.id + '" data-item="' + it.id + '">Remove from order</button>';
       return '<li class="item-line' + (it.removed ? ' removed' : '') + '"><span class="grow">' +
         esc(it.qty + ' x ' + it.name + (it.unit ? ' (' + it.unit + ')' : '')) + '</span>' + right + replacePanel(o, it) + '</li>';
     }).join('');
@@ -91,8 +91,8 @@
     var recent = S.orders.filter(function (o) { return ['delivered', 'cancelled'].indexOf(o.status) !== -1; });
     var newCount = active.filter(function (o) { return o.status === 'placed'; }).length;
     var alert = document.getElementById('alert');
-    alert.innerHTML = newCount ? '<div class="alert-bar">' + newCount + ' order(s) waiting to be accepted.</div>' : '';
-    board.innerHTML = (active.length ? active.map(card).join('') : '<div class="empty"><p>No open orders right now.</p></div>') +
+    alert.innerHTML = newCount ? '<div class="alert-bar">' + newCount + (newCount === 1 ? ' new order is' : ' new orders are') + ' waiting to be accepted.</div>' : '';
+    board.innerHTML = (active.length ? active.map(card).join('') : '<div class="empty"><p>No open orders. New ones appear here on their own.</p></div>') +
       (recent.length ? '<h3>Recent</h3>' + recent.slice(0, 10).map(card).join('') : '');
   }
 
