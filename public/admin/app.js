@@ -8,9 +8,9 @@
   var root = document.getElementById('app');
   var TABS = [
     ['orders', 'Orders'], ['products', 'Products'], ['stock', 'Stock'], ['categories', 'Categories'],
-    ['coupons', 'Coupons'], ['stores', 'Stores'], ['report', 'Daily report'], ['riders', 'Riders'],
+    ['coupons', 'Coupons'], ['stores', 'Stores'], ['report', 'Daily report'], ['riders', 'Riders'], ['staff', 'Staff'],
   ];
-  var S = { tab: 'orders', status: '', statuses: [], orderId: null, stores: [], storeId: null, date: todayIst() };
+  var S = { tab: 'orders', status: '', statuses: [], orderId: null, stores: [], storeId: null, date: todayIst(), cashDate: todayIst() };
 
   function todayIst() {
     return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -90,12 +90,24 @@
     var detail = document.getElementById('detail');
     if (!detail) return;
     var riderPick = '';
+    var riders = (await api('/admin/riders')).riders || [];
+    var riderOptions = riders.map(function (r) {
+      return '<option value="' + r.id + '">' + esc(r.name) + (r.online ? '' : ' (offline)') + '</option>';
+    }).join('');
     if ((o.nextStatuses || []).indexOf('rider_assigned') !== -1) {
-      var riders = (await api('/admin/riders')).riders || [];
-      riderPick = '<label>Rider<select id="f-rider">' + riders.map(function (r) {
-        return '<option value="' + r.id + '">' + esc(r.name) + (r.online ? '' : ' (offline)') + '</option>';
-      }).join('') + '</select></label>';
+      riderPick = '<label>Rider<select id="f-rider">' + riderOptions + '</select></label>';
     }
+    var onRide = ['rider_assigned', 'picked_up', 'on_the_way'].indexOf(o.status) !== -1;
+    var reassign = onRide ? '<div class="panel"><h3>Move to another rider</h3>' +
+      '<label>Rider<select id="f-reassign-rider">' + riderOptions + '</select></label>' +
+      '<div class="btn-row"><button class="btn small" data-act="reassign" data-id="' + o.id + '">Reassign rider</button></div></div>' : '';
+    var refundable = ['delivered', 'cancelled'].indexOf(o.status) !== -1;
+    var refund = refundable ? '<div class="panel"><h3>Refund</h3>' +
+      '<p class="muted small">Refund status: ' + esc(o.refundStatus || 'none') + '</p>' +
+      '<form id="f-refund"><input type="hidden" name="id" value="' + o.id + '">' +
+      '<label>Amount (rupees)<input type="number" name="amount" min="1" required></label>' +
+      '<label>Reason<input name="reason" maxlength="120" required></label>' +
+      '<div class="btn-row"><button class="btn small danger" type="submit">Record refund</button></div></form></div>' : '';
     var buttons = (o.nextStatuses || []).map(function (s) {
       return '<button class="btn small' + (s === 'cancelled' ? ' danger' : '') + '" data-act="set-status" data-id="' + o.id +
         '" data-to="' + esc(s) + '">Move to ' + esc(s) + '</button>';
@@ -108,10 +120,30 @@
         ['removed', 'State', function (r) { return r.removed ? 'Removed (' + (r.removeReason || '') + ')' : 'Kept'; }]]) +
       '<p>Total ' + money(o.bill && o.bill.grandTotal) + ' (cash collected: ' + money(o.cashCollected) + ')</p>' +
       riderPick + '<div class="btn-row">' + (buttons || '<span class="muted">No further moves.</span>') + '</div>' +
+      reassign + refund +
       '<h3>Status log</h3><ul class="track">' + (o.statusLog || []).map(function (l) {
         return '<li class="done"><span class="dot"></span>' + esc(l.label || l.to) + ' - ' + esc(l.actor || '') +
           ' ' + esc(JH.dateTimeLabel(l.at)) + (l.note ? ' (' + esc(l.note) + ')' : '') + '</li>';
       }).join('') + '</ul>';
+  }
+
+  async function reassign(id) {
+    var rider = document.getElementById('f-reassign-rider');
+    if (!rider) return;
+    await api('/admin/orders/' + id + '/reassign', { method: 'POST', body: { riderId: Number(rider.value) } });
+    JH.toast('Rider changed');
+    show('orders');
+  }
+
+  async function recordRefund(form) {
+    var v = formValues(form);
+    try {
+      await api('/admin/orders/' + v.id + '/refund', { method: 'POST', body: { amount: Number(v.amount), reason: v.reason } });
+      JH.toast('Refund recorded');
+      show('orders');
+    } catch (e) {
+      JH.toast(e.message, 'bad');
+    }
   }
 
   async function setStatus(id, to) {
@@ -137,7 +169,8 @@
       ['price', 'Price', function (r) { return money(r.price); }],
       ['active', 'Active', function (r) { return r.active ? 'Yes' : 'No'; }],
       ['edit', '', function (r) {
-        return '<button class="btn small" data-act="edit-product" data-id="' + r.id + '">Edit</button>';
+        return '<button class="btn small" data-act="edit-product" data-id="' + r.id + '">Edit</button> ' +
+          '<button class="btn small danger" data-act="delete-product" data-id="' + r.id + '">Delete</button>';
       }, true],
     ]) + '</div>' +
       '<div class="panel"><h2 id="product-form-title">Add product</h2><form id="f-product">' +
@@ -260,7 +293,10 @@
       ['code', 'Code'], ['kind', 'Kind'], ['value', 'Value'], ['min_subtotal', 'Min order', function (r) { return money(r.min_subtotal); }],
       ['max_discount', 'Max discount', function (r) { return r.max_discount == null ? '-' : money(r.max_discount); }],
       ['active', 'Active', function (r) { return r.active ? 'Yes' : 'No'; }],
-      ['edit', '', function (r) { return '<button class="btn small" data-act="edit-coupon" data-id="' + r.id + '">Edit</button>'; }, true],
+      ['edit', '', function (r) {
+        return '<button class="btn small" data-act="edit-coupon" data-id="' + r.id + '">Edit</button> ' +
+          '<button class="btn small danger" data-act="delete-coupon" data-id="' + r.id + '">Delete</button>';
+      }, true],
     ]) + '</div><div class="panel"><h2 id="coupon-title">Add coupon</h2><form id="f-coupon">' +
       '<input type="hidden" name="id">' +
       '<label>Code (letters and digits)<input name="code" maxlength="20" required></label>' +
@@ -325,10 +361,71 @@
 
   VIEWS.riders = async function (pane) {
     var riders = (await api('/admin/riders')).riders || [];
+    var cash = await api('/admin/riders/cash?date=' + encodeURIComponent(S.cashDate));
     pane.innerHTML = '<div class="panel"><h2>Riders</h2>' + table(riders, [
       ['name', 'Name'], ['online', 'Online', function (r) { return r.online ? 'Yes' : 'No'; }],
-    ]) + '<p class="muted small">Riders go online from their own screen. Assign them to packed orders from the Orders tab.</p></div>';
+    ]) + '<p class="muted small">Riders go online from their own screen. Assign them to packed orders from the Orders tab.</p></div>' +
+      '<div class="panel"><h2>Cash and earnings</h2><label>Day<input type="date" id="f-cash-date" value="' + esc(cash.day) + '"></label>' +
+      '<p class="muted small">Pay per delivery: ' + money(cash.payPerDelivery) + ' plus tips. Timezone: Asia/Kolkata.</p>' +
+      table(cash.riders, [
+        ['name', 'Rider'], ['deliveries', 'Deliveries'],
+        ['cash_collected', 'Cash to hand in', function (r) { return money(r.cash_collected); }],
+        ['tips', 'Tips', function (r) { return money(r.tips); }],
+        ['earnings', 'Earnings', function (r) { return money(r.earnings); }],
+      ]) + '</div>';
   };
+
+  VIEWS.staff = async function (pane) {
+    var data = await api('/admin/staff');
+    var stores = (await api('/admin/stores')).stores || [];
+    var riders = (await api('/admin/riders')).riders || [];
+    S.stores = stores;
+    var storeOptions = '<option value="">-</option>' + stores.map(function (s) {
+      return '<option value="' + s.id + '">' + esc(s.name) + '</option>';
+    }).join('');
+    var riderOptions = '<option value="">-</option>' + riders.map(function (r) {
+      return '<option value="' + r.id + '">' + esc(r.name) + '</option>';
+    }).join('');
+    var roleOptions = (data.roles || []).map(function (r) { return '<option value="' + esc(r) + '">' + esc(r) + '</option>'; }).join('');
+    pane.innerHTML = '<div class="panel"><h2>Staff logins</h2>' + table(data.staff, [
+      ['username', 'Username'], ['name', 'Name'], ['role', 'Role'],
+      ['store_name', 'Store', function (r) { return r.store_name || '-'; }],
+      ['rider_name', 'Rider', function (r) { return r.rider_name || '-'; }],
+    ]) + '</div><div class="panel"><h2>Add staff login</h2><form id="f-staff">' +
+      '<label>Username (3 to 30 letters, digits, dot, dash or underscore)<input name="username" maxlength="30" required></label>' +
+      '<label>Name<input name="name" maxlength="60" required></label>' +
+      '<label>Role<select name="role">' + roleOptions + '</select></label>' +
+      '<label>Store (for store logins)<select name="store_id">' + storeOptions + '</select></label>' +
+      '<label>Rider (for rider logins)<select name="rider_id">' + riderOptions + '</select></label>' +
+      '<label>Password<input type="password" name="password" minlength="6" required autocomplete="new-password"></label>' +
+      '<div class="btn-row"><button class="btn teal" type="submit">Add login</button></div></form></div>';
+  };
+
+  async function saveStaff(form) {
+    var v = formValues(form);
+    var body = {
+      username: v.username, name: v.name, role: v.role, password: v.password,
+      store_id: v.store_id ? Number(v.store_id) : null, rider_id: v.rider_id ? Number(v.rider_id) : null,
+    };
+    try {
+      await api('/admin/staff', { method: 'POST', body: body });
+      JH.toast('Login added');
+      show('staff');
+    } catch (e) {
+      JH.toast(e.message, 'bad');
+    }
+  }
+
+  async function deleteItem(path, label, after) {
+    if (!window.confirm('Delete this ' + label + '? This cannot be undone.')) return;
+    try {
+      var r = await api(path, { method: 'DELETE' });
+      JH.toast(r.mode === 'hidden' ? label + ' is used in orders, so it was hidden instead' : label + ' deleted');
+      show(after);
+    } catch (e) {
+      JH.toast(e.message, 'bad');
+    }
+  }
 
   async function show(tab) {
     if (tab) S.tab = tab;
@@ -377,6 +474,9 @@
       return;
     }
     if (act === 'import-csv') return importCsv();
+    if (act === 'reassign') return reassign(id).catch(function (err) { JH.toast(err.message, 'bad'); });
+    if (act === 'delete-product') return deleteItem('/admin/products/' + id, 'product', 'products');
+    if (act === 'delete-coupon') return deleteItem('/admin/coupons/' + id, 'coupon', 'coupons');
     if (act === 'save-stock') {
       var qty = Number(document.getElementById('qty-' + el.dataset.pid).value);
       return api('/admin/stock', { method: 'PUT', body: { storeId: S.storeId, productId: Number(el.dataset.pid), qty: qty } })
@@ -441,12 +541,15 @@
     } else if (form.id === 'f-product') saveProduct(form);
     else if (form.id === 'f-cat') saveCategory(form);
     else if (form.id === 'f-coupon') saveCoupon(form);
+    else if (form.id === 'f-refund') recordRefund(form);
+    else if (form.id === 'f-staff') saveStaff(form);
   });
 
   document.addEventListener('change', function (e) {
     if (e.target.id === 'f-status') { S.status = e.target.value; S.orderId = null; show('orders'); }
     if (e.target.id === 'f-store') { S.storeId = Number(e.target.value); show('stock'); }
     if (e.target.id === 'f-date') { S.date = e.target.value; show('report'); }
+    if (e.target.id === 'f-cash-date') { S.cashDate = e.target.value; show('riders'); }
   });
 
   function boot() {
