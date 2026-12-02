@@ -111,7 +111,7 @@
     return '<header class="topbar"><div class="brand"><img src="/icons/icon.svg" alt="" width="32" height="32">' +
       '<strong>Jhatpat</strong></div><span class="spacer"></span>' +
       '<button class="chip-btn" data-act="orders">Orders</button> ' +
-      '<button class="chip-btn" data-act="location">' + esc(label) + '<small>' + esc(area || 'Choose area') + '</small></button></header>';
+      '<button class="chip-btn loc-chip" data-act="location"><span>' + esc(label) + '</span><small>' + esc(area || 'Choose area') + '</small></button></header>';
   }
 
   function skeletonLines() {
@@ -425,7 +425,7 @@
     var addrs = state.addresses || [];
     var sel = selectedAddress();
     var html = '<h2 class="section-title">Deliver to</h2>';
-    if (!addrs.length) html += '<p class="muted">No saved address yet. Add one below.</p>';
+    if (!addrs.length) html += '<p class="muted cart-pad">No saved address yet. Add one below.</p>';
     html += '<div class="panel">' + addrs.map(function (a) {
       var on = sel && sel.id === a.id;
       return '<button class="list-item" data-act="pick-addr" data-id="' + a.id + '">' +
