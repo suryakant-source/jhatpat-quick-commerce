@@ -8,6 +8,7 @@
   var app = document.getElementById('app');
   var cartbar = document.getElementById('cartbar');
   var DEFAULT_TINT = '#E8F1EF';
+  var RECENT_MAX = 5;
   var REASON_TEXT = {
     customer_cancelled: 'Cancelled by you',
     store_cancelled: 'Cancelled by the store',
@@ -25,7 +26,7 @@
   }
 
   function save(key, value) {
-    localStorage.setItem(key, JSON.stringify(value));
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* storage full or blocked */ }
   }
 
   var state = {
@@ -36,10 +37,13 @@
     tip: load('jh_tip', 0),
     coupon: load('jh_coupon', ''),
     addrId: load('jh_addr', null),
+    recent: load('jh_recent', []),
+    waitlist: load('jh_waitlist', []),
     addresses: [],
     catalog: null,
     products: {},
     categories: {},
+    brand: { slug: '', name: '' },
     loginPhone: '',
     loginDemo: '',
     returnTo: '#/',
@@ -104,6 +108,15 @@
       '<strong>Jhatpat</strong></div><span class="spacer"></span>' +
       '<button class="chip-btn" data-act="orders">Orders</button> ' +
       '<button class="chip-btn" data-act="location">' + esc(label) + '<small>' + esc(area || 'Choose area') + '</small></button></header>';
+  }
+
+  function skeletonLines() {
+    return '<div class="sk art-big"></div><div class="sk sk-line"></div><div class="sk sk-line" style="width:70%"></div>';
+  }
+
+  function skeletonHome() {
+    return '<div class="sk sk-banner"></div><div class="sk-tiles">' + '<div class="sk"></div>'.repeat(8) + '</div>' +
+      '<div class="sk sk-line"></div><div class="sk-row">' + '<div class="sk"></div>'.repeat(3) + '</div>';
   }
 
   function stepperHtml(p, small) {
@@ -173,8 +186,27 @@
     if (my !== undefined && my !== seq) return;
     state.returnTo = location.hash || '#/';
     app.innerHTML = topBar('Login', true) +
-      '<div class="empty"><h2>Login required</h2><p>Login with your mobile number to continue.</p>' +
+      '<div class="state-box"><h2>Login required</h2><p class="muted">Login with your mobile number to continue.</p>' +
       '<button class="btn teal" data-act="login" data-ret="' + esc(state.returnTo) + '">Login</button></div>';
+  }
+
+  function failBox(title, text) {
+    return topBar('Jhatpat', true) + '<div class="state-box"><h2>' + esc(title) + '</h2>' +
+      '<p class="muted">' + esc(text) + '</p>' +
+      '<button class="btn teal retry" data-act="retry">Try again</button> ' +
+      '<button class="btn ghost retry" data-act="home">Go home</button></div>';
+  }
+
+  // Loads the catalog for the saved delivery point once; the cache is cleared by setLoc().
+  async function loadCatalog(my) {
+    if (state.catalog) return true;
+    var data = await JH.api('/catalog?' + pointQuery(state.loc));
+    if (my !== seq) return false;
+    state.catalog = data;
+    state.categories = {};
+    (data.categories || []).forEach(function (c) { state.categories[c.id] = c; });
+    (data.products || []).forEach(function (p) { state.products[p.id] = p; });
+    return true;
   }
 
   async function renderLocation(my, first) {
@@ -193,31 +225,62 @@
       '<div class="panel">' + list + '</div>';
   }
 
+  function waitlistBlock(area) {
+    var saved = state.waitlist.some(function (w) { return w.area === area; });
+    return '<div class="state-box"><h2>Delivery is not here yet</h2>' +
+      '<p class="muted">' + esc(area || 'This area') + ' is outside our delivery zone for now.</p>' +
+      (saved
+        ? '<div class="notice ok">Saved on this phone for ' + esc(area) + '. This demo does not send alerts yet.</div>'
+        : '<button class="btn teal" data-act="waitlist" data-area="' + esc(area) + '">Join waitlist</button>') +
+      '<p class="muted small">In this demo the waitlist is kept on this phone only.</p>' +
+      '<button class="btn ghost retry" data-act="location">Change area</button></div>';
+  }
+
+  async function orderAgainHtml() {
+    if (!loggedIn()) return '';
+    try {
+      var data = await JH.api('/orders');
+      var last = (data.orders || []).filter(function (o) { return o.status === 'delivered'; })[0];
+      if (!last) return '';
+      return '<div class="order-again"><div class="grow"><div class="muted small">Order again</div>' +
+        '<strong>' + esc(last.store_name) + '</strong> <span class="muted small">' + esc(last.order_no) + ' - ' + money(last.grand_total) + '</span></div>' +
+        '<button class="btn teal small" data-act="reorder" data-id="' + last.id + '">Reorder</button></div>';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function saveRecent(term) {
+    var t = term.trim();
+    if (!t) return;
+    state.recent = [t].concat(state.recent.filter(function (r) { return r.toLowerCase() !== t.toLowerCase(); })).slice(0, RECENT_MAX);
+    save('jh_recent', state.recent);
+  }
+
   async function renderHome(my) {
     if (!state.loc) return renderLocation(my, true);
-    var data = await JH.api('/catalog?' + pointQuery(state.loc));
-    if (my !== seq) return;
-    state.catalog = data;
-    state.categories = {};
-    (data.categories || []).forEach(function (c) { state.categories[c.id] = c; });
-    (data.products || []).forEach(function (p) { state.products[p.id] = p; });
+    app.innerHTML = homeBar(state.loc.area || '', 0) + skeletonHome();
+    if (!(await loadCatalog(my))) return;
+    var data = state.catalog;
     var area = state.loc.area || '';
     var html = homeBar(area, data.serviceable ? data.etaMin : 0) +
       '<p class="demo-note">Demo app. Payments and OTP are fake.</p>';
     if (!data.serviceable) {
-      html += '<div class="empty"><h2>No delivery in this area yet</h2>' +
-        '<p>' + (data.store ? 'Nearest store: ' + esc(storeName(data.store)) + '. It does not reach here yet.' : 'Try another area.') + '</p>' +
-        '<button class="btn teal" data-act="location">Change area</button></div>';
+      html += waitlistBlock(area);
       app.innerHTML = html;
       return;
     }
+    var again = await orderAgainHtml();
+    if (my !== seq) return;
     var banners = (data.banners || []).map(function (b) {
       return '<div class="banner" style="background:' + esc(b.color) + '"><div><div class="big">' + esc(b.title) +
         '</div><div>' + esc(b.subtitle) + '</div></div><div class="emoji">' + esc(b.emoji) + '</div></div>';
     }).join('');
+    var dots = (data.banners || []).length > 1 ? '<div class="dots" aria-hidden="true">' +
+      data.banners.map(function (b, i) { return '<span' + (i ? '' : ' class="on"') + '></span>'; }).join('') + '</div>' : '';
     var tiles = (data.categories || []).map(function (c) {
-      return '<button class="tile" data-act="scroll" data-target="cat-' + esc(c.slug) + '">' +
-        '<span class="ico" style="background:' + esc(c.tint) + '">' + esc(c.emoji) + '</span><span>' + esc(c.name) + '</span></button>';
+      return '<a class="tile" href="#/c/' + esc(c.slug) + '">' +
+        '<span class="ico" style="background:' + esc(c.tint) + '">' + esc(c.emoji) + '</span><span>' + esc(c.name) + '</span></a>';
     }).join('');
     var bestsellers = (data.products || []).filter(function (p) { return p.bestseller; });
     var sections = '';
@@ -228,47 +291,101 @@
     (data.categories || []).forEach(function (c) {
       var items = (data.products || []).filter(function (p) { return p.category_id === c.id; });
       if (!items.length) return;
-      sections += '<section class="section" id="cat-' + esc(c.slug) + '"><div class="row-head"><h2>' + esc(c.name) +
-        '</h2></div><div class="row">' + items.map(cardHtml).join('') + '</div></section>';
+      sections += '<section class="section"><div class="row-head"><h2>' + esc(c.name) +
+        '</h2><a class="muted small" href="#/c/' + esc(c.slug) + '">See all</a></div><div class="row">' + items.map(cardHtml).join('') + '</div></section>';
     });
-    html += '<label class="search"><input type="search" id="q" placeholder="Search atta, dal, milk, soap" autocomplete="off"></label>' +
+    html += '<form id="f-search" class="search-form"><label class="search"><input type="search" id="q" placeholder="Search atta, dal, milk, soap" autocomplete="off"></label></form>' +
+      '<div id="suggest"></div>' +
       '<div id="results" class="grid" hidden></div>' +
-      '<div id="sections"><div class="banners">' + banners + '</div>' +
+      '<div id="sections">' + again + '<div class="banners">' + banners + '</div>' + dots +
       '<div class="tiles">' + tiles + '</div>' + sections + '</div>';
     app.innerHTML = html;
+  }
+
+  function recentHtml() {
+    if (!state.recent.length) return '';
+    return '<div class="recent-head">Recent searches <button class="chip-btn" data-act="clear-recent">Clear</button></div>' +
+      '<ul class="suggest">' + state.recent.map(function (r) {
+        return '<li><button data-act="recent" data-name="' + esc(r) + '">' + esc(r) + '</button></li>';
+      }).join('') + '</ul>';
   }
 
   function onSearch(text) {
     var results = document.getElementById('results');
     var sections = document.getElementById('sections');
-    if (!results || !sections) return;
+    var suggest = document.getElementById('suggest');
+    if (!results || !sections || !suggest) return;
     var term = text.trim().toLowerCase();
     if (!term) {
       results.hidden = true;
       results.innerHTML = '';
       sections.hidden = false;
+      suggest.innerHTML = recentHtml();
       return;
     }
-    var list = ((state.catalog && state.catalog.products) || []).filter(function (p) {
+    var all = ((state.catalog && state.catalog.products) || []);
+    var list = all.filter(function (p) {
       return (p.name + ' ' + (p.brand || '') + ' ' + p.unit).toLowerCase().indexOf(term) !== -1;
     });
+    var names = [];
+    list.forEach(function (p) { if (names.indexOf(p.name) === -1) names.push(p.name); });
+    suggest.innerHTML = names.length ? '<ul class="suggest">' + names.slice(0, 5).map(function (n) {
+      return '<li><button data-act="recent" data-name="' + esc(n) + '">' + esc(n) + '</button></li>';
+    }).join('') + '</ul>' : '';
     results.innerHTML = list.length ? list.map(cardHtml).join('') :
-      '<div class="empty">Nothing found for "' + esc(text) + '"</div>';
+      '<div class="state-box"><h2>Nothing found for "' + esc(text) + '"</h2><p class="muted">Try a shorter word, like atta or milk.</p></div>';
     results.hidden = false;
     sections.hidden = true;
   }
 
+  async function renderCategory(my, slug) {
+    if (!state.loc) return renderLocation(my, true);
+    app.innerHTML = topBar('Loading', true) + '<div class="sk sk-line"></div><div class="sk-row">' + '<div class="sk"></div>'.repeat(4) + '</div>';
+    if (!(await loadCatalog(my))) return;
+    var cat = (state.catalog.categories || []).filter(function (c) { return c.slug === slug; })[0];
+    if (!state.catalog.serviceable || !cat) {
+      app.innerHTML = topBar('Category', true) + '<div class="state-box"><h2>Category not available</h2>' +
+        '<p class="muted">We could not find this category here.</p><button class="btn teal retry" data-act="home">Home</button></div>';
+      return;
+    }
+    if (state.brand.slug !== slug) state.brand = { slug: slug, name: '' };
+    var items = (state.catalog.products || []).filter(function (p) { return p.category_id === cat.id; });
+    var brands = [];
+    items.forEach(function (p) { if (p.brand && brands.indexOf(p.brand) === -1) brands.push(p.brand); });
+    brands.sort();
+    var active = state.brand.name;
+    var shown = active ? items.filter(function (p) { return p.brand === active; }) : items;
+    var chips = '<button class="chip' + (active ? '' : ' on') + '" data-act="brand" data-name="">All</button>' +
+      brands.map(function (b) {
+        return '<button class="chip' + (active === b ? ' on' : '') + '" data-act="brand" data-name="' + esc(b) + '">' + esc(b) + '</button>';
+      }).join('');
+    app.innerHTML = topBar(cat.name, true) +
+      (brands.length ? '<nav class="subnav" aria-label="Brands">' + chips + '</nav>' : '') +
+      (shown.length ? '<div class="grid">' + shown.map(cardHtml).join('') + '</div>' :
+        '<div class="state-box"><h2>No items here</h2><p class="muted">Nothing in ' + esc(cat.name) + ' is available for this brand.</p></div>');
+  }
+
   async function renderProduct(my, id) {
     if (!state.loc) return renderLocation(my, true);
+    app.innerHTML = topBar('Product', true) + skeletonLines();
     var data = await JH.api('/products/' + encodeURIComponent(id) + '?' + pointQuery(state.loc));
     if (my !== seq) return;
+    if (!(await loadCatalog(my))) return;
     var p = data.product;
     var stock = data.stock || {};
     p.free_qty = typeof stock.available === 'number' ? stock.available : (stock.qty || 0);
     state.products[p.id] = p;
     var off = p.mrp > p.price ? Math.round((1 - p.price / p.mrp) * 100) : 0;
     var stockNote = p.free_qty <= 0 ? 'Out of stock at this store' :
-      (stock.low ? 'Only ' + p.free_qty + ' left' : 'In stock at ' + esc(storeName(data.store)));
+      (stock.low ? 'Only ' + p.free_qty + ' left' : 'In stock at ' + storeName(data.store));
+    // Pack sizes are the same product name in other units, taken from the loaded catalog.
+    var sameName = ((state.catalog && state.catalog.products) || []).filter(function (s) {
+      return s.name.toLowerCase() === p.name.toLowerCase();
+    });
+    var variants = sameName.length > 1 ? '<div class="variants" aria-label="Pack sizes">' + sameName.map(function (s) {
+      return '<button class="variant-chip' + (s.id === p.id ? ' on' : '') + '" data-act="go-p" data-id="' + s.id + '">' +
+        esc(s.unit) + ' - ' + money(s.price) + '</button>';
+    }).join('') + '</div>' : '';
     var similar = (data.similar || []).map(function (s) {
       state.products[s.id] = s;
       return cardHtml(s);
@@ -277,7 +394,7 @@
       '<div class="art-big" style="background:' + esc(tintOf(p)) + '">' + esc(p.emoji) + '</div>' +
       '<div class="muted small">' + esc(p.brand || '') + '</div>' +
       '<h1>' + esc(p.name) + '</h1>' +
-      '<div class="muted">' + esc(p.unit) + '</div>' +
+      '<div class="muted">' + esc(p.unit) + '</div>' + variants +
       '<div class="price-line"><span class="price">' + money(p.price) + '</span>' +
       (off ? ' <span class="mrp">' + money(p.mrp) + '</span> <span class="off">' + off + '% off</span>' : '') + '</div>' +
       '<div class="track-note">' + esc(stockNote) + '</div>' +
@@ -298,11 +415,6 @@
     if (!list.length) return null;
     var hit = list.filter(function (a) { return a.id === state.addrId; })[0];
     return hit || list[0];
-  }
-
-  function deliveryPoint() {
-    var a = selectedAddress();
-    return a ? { lat: a.lat, lng: a.lng } : state.loc;
   }
 
   function addressBlock(areas) {
@@ -333,10 +445,11 @@
     var ids = Object.keys(state.cart);
     if (!ids.length) {
       app.innerHTML = topBar('Cart', true) +
-        '<div class="empty"><h2>Your cart is empty</h2><p>Add some groceries to get started.</p>' +
+        '<div class="state-box"><h2>Your cart is empty</h2><p class="muted">Add some groceries to get started.</p>' +
         '<button class="btn teal" data-act="home">Shop now</button></div>';
       return;
     }
+    app.innerHTML = topBar('Cart', true) + '<div class="sk sk-line"></div><div class="sk-row"><div class="sk"></div><div class="sk"></div></div>';
     if (loggedIn()) {
       state.addresses = (await JH.api('/addresses')).addresses || [];
       if (my !== seq) return;
@@ -347,7 +460,7 @@
       state.areas = (await JH.api('/areas')).areas || [];
       if (my !== seq) return;
     }
-    var point = deliveryPoint();
+    var point = selectedAddress() ? { lat: selectedAddress().lat, lng: selectedAddress().lng } : state.loc;
     var items = ids.map(function (id) { return { productId: Number(id), qty: state.cart[id] }; });
     var quote = await JH.api('/cart/quote', {
       method: 'POST',
@@ -431,15 +544,18 @@
 
   async function renderOrders(my) {
     if (!loggedIn()) return needLogin(my);
+    app.innerHTML = topBar('My orders', true) + '<div class="sk sk-line"></div><div class="sk-row"><div class="sk"></div></div>';
     var data = await JH.api('/orders');
     if (my !== seq) return;
     var list = (data.orders || []).map(function (o) {
-      return '<a class="order-card" href="#/o/' + o.id + '"><h3>' + esc(o.order_no) + ' - ' + esc(o.store_name) + '</h3>' +
+      return '<div class="order-wrap"><a class="order-card" href="#/o/' + o.id + '"><h3>' + esc(o.order_no) + ' - ' + esc(o.store_name) + '</h3>' +
         '<span class="pill">' + esc(o.statusLabel) + '</span> ' + money(o.grand_total) +
-        ' <span class="muted small">' + esc(JH.dateTimeLabel(o.created_at)) + '</span></a>';
+        ' <span class="muted small">' + esc(JH.dateTimeLabel(o.created_at)) + '</span></a>' +
+        (o.status === 'delivered' ? '<div class="btn-row"><button class="btn ghost small" data-act="reorder" data-id="' + o.id + '">Reorder</button></div>' : '') +
+        '</div>';
     }).join('');
     app.innerHTML = topBar('My orders', true) +
-      (list || '<div class="empty"><h2>No orders yet</h2><button class="btn teal" data-act="home">Shop now</button></div>') +
+      (list || '<div class="state-box"><h2>No orders yet</h2><p class="muted">Your orders will show up here.</p><button class="btn teal" data-act="home">Shop now</button></div>') +
       '<button class="btn ghost" data-act="logout">Logout</button>';
   }
 
@@ -458,7 +574,10 @@
     if (o.deliveryOtp) {
       html += '<div class="otp-box"><span>Give this code to the rider at delivery</span> <strong>' + esc(o.deliveryOtp) + '</strong></div>';
     }
-    if (o.rider && o.rider.name) html += '<p class="muted small">Rider: ' + esc(o.rider.name) + '</p>';
+    if (o.rider && o.rider.name) {
+      html += '<div class="rider-card"><div class="rider-avatar" aria-hidden="true">' + esc(o.rider.name.charAt(0).toUpperCase()) + '</div>' +
+        '<div class="grow"><div class="muted small">Your rider</div><strong>' + esc(o.rider.name) + '</strong></div></div>';
+    }
     if (!cancelled) {
       html += '<ul class="track">' + (o.trackSteps || []).map(function (s) {
         return '<li class="' + (s.done ? 'done' : '') + '"><span class="dot"></span>' + esc(s.label) + '</li>';
@@ -625,6 +744,7 @@
       var page = parts[0];
       if (page === 'location') await renderLocation(my, false);
       else if (page === 'p') await renderProduct(my, parts[1]);
+      else if (page === 'c') await renderCategory(my, decodeURIComponent(parts[1] || ''));
       else if (page === 'cart') await renderCart(my);
       else if (page === 'login') renderLogin();
       else if (page === 'orders') await renderOrders(my);
@@ -636,8 +756,8 @@
         JH.setToken('customer', '');
         return needLogin(my);
       }
-      app.innerHTML = topBar('Jhatpat', true) + '<div class="empty"><h2>Something went wrong</h2><p>' +
-        esc(e.message) + '</p><button class="btn teal" data-act="home">Home</button></div>';
+      // Plain wording only: the raw error text is never shown to the member.
+      app.innerHTML = failBox('Page did not load', 'Check your internet connection and try again.');
     }
     updateCartBar();
   }
@@ -653,16 +773,38 @@
     else if (act === 'orders') go('#/orders');
     else if (act === 'go-cart') go('#/cart');
     else if (act === 'home') go('#/');
+    else if (act === 'retry') route();
+    else if (act === 'go-p') go('#/p/' + el.dataset.id);
     else if (act === 'back') { if (history.length > 1) history.back(); else go('#/'); }
-    else if (act === 'scroll') {
-      var target = document.getElementById(el.dataset.target);
-      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    else if (act === 'brand') {
+      state.brand = { slug: state.brand.slug, name: el.dataset.name || '' };
+      route();
+    }
+    else if (act === 'recent') {
+      var input = document.getElementById('q');
+      if (input) input.value = el.dataset.name || '';
+      saveRecent(el.dataset.name || '');
+      onSearch(el.dataset.name || '');
+    }
+    else if (act === 'clear-recent') {
+      state.recent = [];
+      save('jh_recent', []);
+      onSearch('');
+    }
+    else if (act === 'waitlist') {
+      var area = el.dataset.area || '';
+      if (area && !state.waitlist.some(function (w) { return w.area === area; })) {
+        state.waitlist.push({ area: area, at: Date.now() });
+        save('jh_waitlist', state.waitlist);
+      }
+      JH.toast('Saved on this phone. We will show you when delivery opens here.');
+      route();
     }
     else if (act === 'use-geo') useGeo();
     else if (act === 'pick-area') {
-      var area = state.areas[Number(el.dataset.idx)];
-      if (area) {
-        setLoc({ lat: area.lat, lng: area.lng, area: area.name });
+      var area2 = state.areas[Number(el.dataset.idx)];
+      if (area2) {
+        setLoc({ lat: area2.lat, lng: area2.lng, area: area2.name });
         go('#/');
       }
     }
@@ -681,8 +823,8 @@
       route();
     }
     else if (act === 'apply-coupon') {
-      var input = document.getElementById('coupon-in');
-      state.coupon = input ? input.value.trim().toUpperCase() : '';
+      var coupon = document.getElementById('coupon-in');
+      state.coupon = coupon ? coupon.value.trim().toUpperCase() : '';
       save('jh_coupon', state.coupon);
       route();
     }
@@ -711,11 +853,31 @@
     if (form.id === 'f-phone') sendOtp(form);
     else if (form.id === 'f-otp') verifyOtp(form);
     else if (form.id === 'f-addr') saveAddress(form);
+    else if (form.id === 'f-search') {
+      var input = document.getElementById('q');
+      saveRecent(input ? input.value : '');
+      if (input) input.blur();
+    }
   });
 
   document.addEventListener('input', function (e) {
     if (e.target.id === 'q') onSearch(e.target.value);
   });
+
+  document.addEventListener('focusin', function (e) {
+    if (e.target.id === 'q' && !e.target.value.trim()) onSearch('');
+  });
+
+  // Keeps the banner dots in step with the swipe position.
+  document.addEventListener('scroll', function (e) {
+    var track = e.target;
+    if (!track || !track.classList || !track.classList.contains('banners')) return;
+    var dots = track.parentNode.querySelectorAll('.dots span');
+    if (!dots.length || !track.children.length) return;
+    var step = track.children[1] ? track.children[1].offsetLeft - track.children[0].offsetLeft : track.children[0].offsetWidth;
+    var idx = Math.min(dots.length - 1, Math.max(0, Math.round(track.scrollLeft / Math.max(1, step))));
+    Array.prototype.forEach.call(dots, function (d, i) { d.classList.toggle('on', i === idx); });
+  }, true);
 
   async function init() {
     try {
