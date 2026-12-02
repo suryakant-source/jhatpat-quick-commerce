@@ -1,5 +1,5 @@
 /* Jhatpat service worker: caches the app shell so it opens offline, and always goes to the network for /api. */
-const VERSION = 'v2';
+const VERSION = 'v3';
 const CACHE = 'jhatpat-shell-' + VERSION;
 const SHELL = [
   '/',
@@ -7,7 +7,16 @@ const SHELL = [
   '/app.js',
   '/shared/kit.js',
   '/manifest.webmanifest',
+  '/shared/icons.js',
   '/icons/icon.svg',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/icon-maskable-512.png',
+  '/icons/apple-touch-icon.png',
+  '/fonts/manrope-latin-wght-normal.woff2',
+  '/fonts/manrope-latin-ext-wght-normal.woff2',
+  '/fonts/noto-sans-oriya-oriya-400-normal.woff2',
+  '/fonts/noto-sans-oriya-oriya-700-normal.woff2',
 ];
 
 self.addEventListener('install', (event) => {
