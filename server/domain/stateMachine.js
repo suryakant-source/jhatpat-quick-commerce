@@ -1,7 +1,7 @@
 'use strict';
 
 // Order statuses, who may move an order between them, and what each step means.
-// Actors: customer, store (picker/packer), rider, admin.
+// Actors: customer, store (picker/packer), rider, admin, and system (timers in lifecycle.js).
 const STATUSES = [
   'placed',
   'packing',
@@ -24,22 +24,30 @@ const STATUS_LABELS = {
   cancelled: 'Cancelled',
 };
 
-// Cancel reasons: why an order ended as cancelled.
-const CANCEL_REASONS = ['customer_cancelled', 'store_cancelled', 'out_of_stock', 'admin_cancelled'];
+// Why an order ended as cancelled.
+const CANCEL_REASONS = [
+  'customer_cancelled',
+  'store_cancelled',
+  'out_of_stock',
+  'admin_cancelled',
+  'payment_failed',
+  'store_timeout',
+  'no_rider_found',
+];
 
-// Refund statuses. This demo only takes cash on delivery, so a cancelled order
-// is 'not_required' (nothing was collected). 'pending' and 'refunded' are for
-// when an online payment gateway is connected.
-const REFUND_STATUSES = ['none', 'not_required', 'pending', 'refunded'];
+// Refund statuses. 'none': nothing paid yet. 'not_required': cash on delivery, nothing was
+// collected. 'pending': queued for the gateway. 'refunded': gateway confirmed. 'failed': gateway
+// refused, needs an admin.
+const REFUND_STATUSES = ['none', 'not_required', 'pending', 'refunded', 'failed'];
 
 const TRANSITIONS = [
   { from: 'placed', to: 'packing', actors: ['store', 'admin'] },
-  { from: 'placed', to: 'cancelled', actors: ['customer', 'store', 'admin'] },
+  { from: 'placed', to: 'cancelled', actors: ['customer', 'store', 'admin', 'system'] },
   { from: 'packing', to: 'packed', actors: ['store', 'admin'] },
-  { from: 'packing', to: 'cancelled', actors: ['customer', 'store', 'admin'] },
+  { from: 'packing', to: 'cancelled', actors: ['customer', 'store', 'admin', 'system'] },
   { from: 'packed', to: 'rider_assigned', actors: ['rider', 'admin'] },
-  { from: 'packed', to: 'cancelled', actors: ['store', 'admin'] },
-  { from: 'rider_assigned', to: 'packed', actors: ['rider', 'admin'] },
+  { from: 'packed', to: 'cancelled', actors: ['store', 'admin', 'system'] },
+  { from: 'rider_assigned', to: 'packed', actors: ['rider', 'admin', 'system'] },
   { from: 'rider_assigned', to: 'picked_up', actors: ['rider'] },
   { from: 'rider_assigned', to: 'cancelled', actors: ['admin'] },
   { from: 'picked_up', to: 'on_the_way', actors: ['rider', 'admin'] },

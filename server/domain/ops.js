@@ -90,12 +90,12 @@ function adminRefund(db, orderId, { amount, reason }, now = Date.now()) {
     const order = loadOrderRow(db, orderId);
     if (order.status !== 'delivered') throw conflict('not_delivered', 'Refunds can be recorded on delivered orders');
     const value = toInt(amount, 'Refund amount', { min: 1, max: order.grand_total });
-    const already = db.prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM refunds WHERE order_id = ?').get(orderId).n;
+    const already = db.prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM manual_refunds WHERE order_id = ?').get(orderId).n;
     if (already + value > order.grand_total) {
       throw badRequest('refund_too_large', `Only ₹${order.grand_total - already} can still be refunded on this order`);
     }
     const note = text(reason, 'Reason', { required: true, max: 200 });
-    db.prepare('INSERT INTO refunds (order_id, amount, reason, created_at) VALUES (?, ?, ?, ?)').run(orderId, value, note, now);
+    db.prepare('INSERT INTO manual_refunds (order_id, amount, reason, created_at) VALUES (?, ?, ?, ?)').run(orderId, value, note, now);
     db.prepare(`UPDATE orders SET refund_status = 'refunded', updated_at = ? WHERE id = ?`).run(now, orderId);
     logStatus(db, orderId, 'delivered', 'delivered', 'admin', `Refund ₹${value}: ${note}`, now);
     return orderView(db, orderId, { role: 'admin' });

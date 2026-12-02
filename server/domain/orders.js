@@ -14,10 +14,16 @@ const {
   ACTIVE_STATUSES,
 } = require('./stateMachine');
 const { notFound, badRequest, conflict, forbidden } = require('./errors');
+const ledger = require('./payments/ledger');
+const cash = require('./cash');
+const dispatch = require('./dispatch');
+const { policyFromEnv } = require('./policy');
 
 const MAX_QTY_PER_LINE = 10;
 const MAX_LINES = 30;
 const BASE_ETA_MIN = 10;
+const PAYMENT_METHODS = ['cod', 'online'];
+const DEFAULT_CANCEL_REASON = { customer: 'customer_cancelled', store: 'store_cancelled', admin: 'admin_cancelled' };
 
 function fourDigitCode() {
   return String(crypto.randomInt(1000, 10000));
@@ -25,6 +31,10 @@ function fourDigitCode() {
 
 function ist(ms) {
   return new Date(ms + 19800000).toISOString().slice(0, 10);
+}
+
+function offerMs() {
+  return policyFromEnv().RIDER_OFFER_SEC * 1000;
 }
 
 function parseLocation(body) {
@@ -121,7 +131,8 @@ function reserveStock(db, storeId, productId, qty, orderId, now) {
     VALUES (?, ?, 0, ?, 'reserve', ?, ?)`).run(storeId, productId, qty, orderId, now);
 }
 
-function placeOrder(db, customerId, body, now = Date.now()) {
+// ctx.gateway is the payment gateway (see server/domain/payments). Without one only cash on delivery works.
+function placeOrder(db, customerId, body, now = Date.now(), ctx = {}) {
   const address = body?.address || {};
   const label = text(address.label, 'Address label', { max: 30 }) || 'Home';
   const line = text(address.line, 'Address', { required: true, max: 200 });
@@ -129,6 +140,13 @@ function placeOrder(db, customerId, body, now = Date.now()) {
   const point = parseLocation(address.location || body?.location || body);
   const couponCode = body?.couponCode ? String(body.couponCode).trim().toUpperCase() : null;
   const tip = toInt(body?.tip ?? 0, 'Tip', { min: 0, max: 500 });
+  const paymentMethod = body?.paymentMethod === undefined ? 'cod' : String(body.paymentMethod);
+  if (!PAYMENT_METHODS.includes(paymentMethod)) {
+    throw badRequest('invalid_payment_method', 'Choose cash on delivery or online payment');
+  }
+  if (paymentMethod === 'online' && !ctx.gateway) {
+    throw conflict('online_unavailable', 'Online payment is not available right now. Choose cash on delivery.');
+  }
 
   const quote = quoteCart(db, { items: body?.items, lat: point.lat, lng: point.lng, couponCode, tip });
   if (!quote.serviceable || !quote.store) {
@@ -155,28 +173,45 @@ function placeOrder(db, customerId, body, now = Date.now()) {
       }
     }
     const bill = quote.bill;
-    const res = db.prepare(`INSERT INTO orders (customer_id, store_id, status, payment_method, address_label,
+    const paymentStatus = paymentMethod === 'online' ? 'pending' : 'not_required';
+    const res = db.prepare(`INSERT INTO orders (customer_id, store_id, status, payment_method, payment_status, address_label,
       address_line, area, lat, lng, items_total, discount, coupon_code, taxable, tax, delivery_fee, handling_fee,
       tip, grand_total, pickup_code, delivery_otp, eta_min, created_at, updated_at)
-      VALUES (?, ?, 'placed', 'cod', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      customerId, quote.store.id, label, line, area, point.lat, point.lng,
+      VALUES (?, ?, 'placed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      customerId, quote.store.id, paymentMethod, paymentStatus, label, line, area, point.lat, point.lng,
       bill.itemsTotal, bill.discount, bill.couponCode, bill.taxable, bill.tax, bill.deliveryFee,
       bill.handlingFee, bill.tip, bill.grandTotal, fourDigitCode(), fourDigitCode(), quote.etaMin, now, now,
     );
     const orderId = Number(res.lastInsertRowid);
-    db.prepare("UPDATE orders SET order_no = ? WHERE id = ?").run(`JH${String(orderId).padStart(6, '0')}`, orderId);
+    db.prepare('UPDATE orders SET order_no = ? WHERE id = ?').run(`JH${String(orderId).padStart(6, '0')}`, orderId);
     for (const line of quote.lines) {
       db.prepare(`INSERT INTO order_items (order_id, product_id, name, unit, price, qty) VALUES (?, ?, ?, ?, ?, ?)`)
         .run(orderId, line.productId, line.name, line.unit, line.price, line.qty);
       reserveStock(db, quote.store.id, line.productId, line.qty, orderId, now);
     }
+    if (paymentMethod === 'online') {
+      ledger.createPaymentRecord(db, ctx.gateway, { orderId, amount: bill.grandTotal, reference: `JH${orderId}`, now });
+    }
+    const note = paymentMethod === 'online' ? 'Order placed (online payment pending)' : 'Order placed (cash on delivery)';
     db.prepare(`INSERT INTO order_status_log (order_id, from_status, to_status, actor, note, created_at)
-      VALUES (?, NULL, 'placed', 'customer', 'Order placed (cash on delivery)', ?)`).run(orderId, now);
+      VALUES (?, NULL, 'placed', 'customer', ?, ?)`).run(orderId, note, now);
     return orderView(db, orderId, { role: 'customer', id: customerId });
   });
 }
 
-// Inside a transaction: applies the status change and its stock effects.
+// Refund rules for a cancelled order:
+// - money already captured is queued for refund in full (status 'pending' until the gateway confirms);
+// - cash on delivery with nothing collected: 'not_required';
+// - online order that was never paid: 'none'.
+function refundOnCancel(db, order, reason, now) {
+  if (order.amount_paid - order.refund_amount > 0) {
+    ledger.queueRefund(db, order.id, { amount: order.amount_paid, reason, now });
+    return 'pending';
+  }
+  return order.payment_method === 'cod' ? 'not_required' : 'none';
+}
+
+// Inside a transaction: applies the status change and its stock, refund and offer effects.
 function applyTransition(db, order, to, { actor, note = '', cancelReason = null, riderId = null }, now) {
   const transition = findTransition(order.status, to, actor);
   if (!transition) {
@@ -208,16 +243,21 @@ function applyTransition(db, order, to, { actor, note = '', cancelReason = null,
           VALUES (?, ?, ?, 0, 'restock_cancel', ?, ?)`).run(order.store_id, it.product_id, it.qty, order.id, now);
       }
     }
-    const reason = cancelReason || { customer: 'customer_cancelled', store: 'store_cancelled', admin: 'admin_cancelled' }[actor];
-    db.prepare(`UPDATE orders SET status = 'cancelled', cancel_reason = ?, refund_status = 'not_required', updated_at = ?
-      WHERE id = ?`).run(reason, now, order.id);
+    const reason = cancelReason || DEFAULT_CANCEL_REASON[actor] || 'admin_cancelled';
+    const refundStatus = refundOnCancel(db, order, reason, now);
+    // An online order whose payment never arrived in time: the payment is now marked failed.
+    const paymentStatus = order.payment_status === 'pending' && reason === 'payment_failed' ? 'failed' : order.payment_status;
+    db.prepare(`UPDATE orders SET status = 'cancelled', cancel_reason = ?, refund_status = ?, payment_status = ?,
+      offer_rider_id = NULL, offer_expires_at = NULL, updated_at = ? WHERE id = ?`)
+      .run(reason, refundStatus, paymentStatus, now, order.id);
   } else {
     const riderClause = to === 'packed' && order.status === 'rider_assigned' ? ', rider_id = NULL' : '';
     const riderSet = riderId ? ', rider_id = ?' : '';
     const params = [to, now];
     if (riderId) params.push(riderId);
     params.push(order.id);
-    db.prepare(`UPDATE orders SET status = ?, updated_at = ?${riderSet}${riderClause} WHERE id = ?`).run(...params);
+    db.prepare(`UPDATE orders SET status = ?, updated_at = ?${riderSet}${riderClause},
+      offer_rider_id = NULL, offer_expires_at = NULL WHERE id = ?`).run(...params);
   }
   db.prepare(`INSERT INTO order_status_log (order_id, from_status, to_status, actor, note, created_at)
     VALUES (?, ?, ?, ?, ?, ?)`).run(order.id, order.status, to, actor, note, now);
@@ -233,6 +273,7 @@ function transitionOrder(db, orderId, to, ctx, now = Date.now()) {
   return tx(db, () => {
     const order = loadOrder(db, orderId);
     applyTransition(db, order, to, { ...ctx }, now);
+    if (to === 'packed') dispatch.offerNextRider(db, orderId, now, offerMs());
     return orderView(db, orderId, { role: ctx.actor === 'customer' ? 'customer' : ctx.actor, id: ctx.actorId });
   });
 }
@@ -257,6 +298,7 @@ function storeMarkPacked(db, storeId, orderId, now = Date.now()) {
     const live = db.prepare('SELECT COUNT(*) AS n FROM order_items WHERE order_id = ? AND removed = 0').get(orderId).n;
     if (live === 0) throw conflict('empty_order', 'No items left in this order');
     applyTransition(db, order, 'packed', { actor: 'store', note: 'Packed and ready for pickup' }, now);
+    dispatch.offerNextRider(db, orderId, now, offerMs());
     return orderView(db, orderId, { role: 'store' });
   });
 }
@@ -265,7 +307,9 @@ function storeCancel(db, storeId, orderId, now = Date.now()) {
   return tx(db, () => {
     const order = loadOrder(db, orderId);
     assertStoreOwns(order, storeId);
-    applyTransition(db, order, 'cancelled', { actor: 'store', note: 'Store could not fulfil the order' }, now);
+    applyTransition(db, order, 'cancelled', {
+      actor: 'store', cancelReason: 'store_cancelled', note: 'Store could not fulfil the order',
+    }, now);
     return orderView(db, orderId, { role: 'store' });
   });
 }
@@ -315,7 +359,9 @@ function customerCancel(db, customerId, orderId, now = Date.now()) {
   return tx(db, () => {
     const order = loadOrder(db, orderId);
     if (order.customer_id !== customerId) throw notFound('Order');
-    applyTransition(db, order, 'cancelled', { actor: 'customer', note: 'Cancelled by customer' }, now);
+    applyTransition(db, order, 'cancelled', {
+      actor: 'customer', cancelReason: 'customer_cancelled', note: 'Cancelled by customer',
+    }, now);
     return orderView(db, orderId, { role: 'customer', id: customerId });
   });
 }
@@ -343,6 +389,9 @@ function riderAccept(db, riderId, orderId, now = Date.now()) {
     if (order.status !== 'packed' || order.rider_id) {
       throw conflict('already_taken', 'This order is already taken or not ready');
     }
+    if (dispatch.offeredToOther(order, riderId, now)) {
+      throw conflict('offered_elsewhere', 'This order is being offered to another rider right now');
+    }
     applyTransition(db, order, 'rider_assigned', { actor: 'rider', note: `${rider.name} accepted`, riderId }, now);
     return orderView(db, orderId, { role: 'rider', id: riderId });
   });
@@ -357,7 +406,9 @@ function ownOrder(db, riderId, orderId) {
 function riderDrop(db, riderId, orderId, now = Date.now()) {
   return tx(db, () => {
     const order = ownOrder(db, riderId, orderId);
+    dispatch.markTried(db, orderId, riderId);
     applyTransition(db, order, 'packed', { actor: 'rider', note: 'Rider dropped the order' }, now);
+    dispatch.offerNextRider(db, orderId, now, offerMs());
     return orderView(db, orderId, { role: 'rider', id: riderId });
   });
 }
@@ -387,12 +438,17 @@ function riderDeliver(db, riderId, orderId, { otp, cashCollected }, now = Date.n
     if (String(otp || '').trim() !== order.delivery_otp) {
       throw badRequest('wrong_otp', 'Delivery code does not match. Ask the customer for the code in their app.');
     }
-    const cash = Number(cashCollected);
-    if (!Number.isInteger(cash) || cash !== order.grand_total) {
-      throw badRequest('cash_mismatch', `Collect exactly ₹${order.grand_total} in cash and enter the same amount`);
+    const isCod = order.payment_method === 'cod';
+    const cash_ = Number(cashCollected);
+    const expected = isCod ? order.grand_total : 0;
+    if (!Number.isInteger(cash_) || cash_ !== expected) {
+      throw badRequest('cash_mismatch', isCod
+        ? `Collect exactly ₹${order.grand_total} in cash and enter the same amount`
+        : 'This order is paid online, so no cash is collected. Enter 0.');
     }
-    applyTransition(db, order, 'delivered', { actor: 'rider', note: `Delivered, cash ₹${cash} collected` }, now);
-    db.prepare('UPDATE orders SET cash_collected = ? WHERE id = ?').run(cash, orderId);
+    applyTransition(db, order, 'delivered', { actor: 'rider', note: `Delivered, cash ₹${cash_} collected` }, now);
+    db.prepare('UPDATE orders SET cash_collected = ? WHERE id = ?').run(cash_, orderId);
+    if (isCod) cash.recordCollected(db, { riderId, orderId, amount: cash_, now });
     return orderView(db, orderId, { role: 'rider', id: riderId });
   });
 }
@@ -415,6 +471,9 @@ function orderView(db, orderId, viewer) {
     cancelReason: o.cancel_reason,
     refundStatus: o.refund_status,
     paymentMethod: o.payment_method,
+    paymentStatus: o.payment_status,
+    amountPaid: o.amount_paid,
+    refundAmount: o.refund_amount,
     store: { id: o.store_id, name: o.store_name, colony: o.store_colony },
     address: { label: o.address_label, line: o.address_line, area: o.area },
     items: items.map((i) => ({ id: i.id, productId: i.product_id, name: i.name, unit: i.unit, price: i.price, qty: i.qty,
@@ -449,6 +508,7 @@ function orderView(db, orderId, viewer) {
   if (role === 'admin') {
     view.deliveryOtp = o.delivery_otp;
     view.customerId = o.customer_id;
+    view.offerRiderId = o.offer_rider_id;
   }
   return view;
 }
@@ -493,7 +553,9 @@ function dailyReport(db, date) {
       COALESCE(SUM(CASE WHEN status = 'delivered' THEN cash_collected END), 0) AS cash_collected,
       COALESCE(AVG(CASE WHEN status = 'delivered' THEN grand_total END), 0) AS avg_order_value,
       COALESCE(SUM(CASE WHEN status = 'delivered' THEN tip END), 0) AS tips,
-      COALESCE(SUM(discount), 0) AS discounts
+      COALESCE(SUM(discount), 0) AS discounts,
+      COALESCE(SUM(CASE WHEN payment_method = 'online' THEN amount_paid END), 0) AS online_paid,
+      COALESCE(SUM(refund_amount), 0) AS refunded
     FROM orders WHERE created_at >= ? AND created_at < ?`).get(...range);
   const perStore = db.prepare(`SELECT s.id, s.name, COUNT(o.id) AS orders,
       COALESCE(SUM(CASE WHEN o.status = 'delivered' THEN o.grand_total END), 0) AS delivered_value,
@@ -516,6 +578,8 @@ function dailyReport(db, date) {
     cancelled: byStatus.cancelled || 0,
     deliveredValue: totals.delivered_value,
     cashCollected: totals.cash_collected,
+    onlinePaid: totals.online_paid,
+    refunded: totals.refunded,
     avgOrderValue: Math.round(totals.avg_order_value),
     tips: totals.tips,
     discounts: totals.discounts,
@@ -547,7 +611,8 @@ function adminOrderList(db, { status, storeId, riderId, q } = {}) {
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   return db.prepare(`SELECT o.id, o.order_no, o.status, o.grand_total, o.cash_collected, o.created_at, o.updated_at,
-      o.area, o.address_label, o.cancel_reason, s.name AS store_name, r.name AS rider_name,
+      o.area, o.address_label, o.cancel_reason, o.payment_method, o.payment_status, o.refund_status,
+      s.name AS store_name, r.name AS rider_name,
       (SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id AND i.removed = 0) AS item_count
     FROM orders o JOIN stores s ON s.id = o.store_id LEFT JOIN riders r ON r.id = o.rider_id
     ${where} ORDER BY o.created_at DESC LIMIT 200`).all(...params)
@@ -572,6 +637,8 @@ function riderJobs(db, riderId) {
 module.exports = {
   quoteCart,
   placeOrder,
+  loadOrder,
+  applyTransition,
   transitionOrder,
   storeAccept,
   storeMarkPacked,
