@@ -525,13 +525,27 @@ function dailyReport(db, date) {
   };
 }
 
-function adminOrderList(db, { status } = {}) {
+function adminOrderList(db, { status, storeId, riderId, q } = {}) {
+  const clauses = [];
   const params = [];
-  let where = '';
   if (status) {
-    where = 'WHERE o.status = ?';
+    clauses.push('o.status = ?');
     params.push(status);
   }
+  if (storeId) {
+    clauses.push('o.store_id = ?');
+    params.push(storeId);
+  }
+  if (riderId) {
+    clauses.push('o.rider_id = ?');
+    params.push(riderId);
+  }
+  if (q) {
+    clauses.push('(o.order_no LIKE ? OR o.area LIKE ? OR o.address_label LIKE ?)');
+    const like = `%${q}%`;
+    params.push(like, like, like);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   return db.prepare(`SELECT o.id, o.order_no, o.status, o.grand_total, o.cash_collected, o.created_at, o.updated_at,
       o.area, o.address_label, o.cancel_reason, s.name AS store_name, r.name AS rider_name,
       (SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id AND i.removed = 0) AS item_count

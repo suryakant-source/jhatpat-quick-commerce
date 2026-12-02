@@ -6,8 +6,12 @@
   var esc = JH.esc;
   var money = JH.money;
   var root = document.getElementById('app');
-  var S = { store: null, orders: [], knownNew: {}, timer: null, firstLoad: true };
+  var S = {
+    store: null, tab: 'orders', orders: [], pick: [], low: [], lowAt: 5,
+    replace: null, knownNew: {}, timer: null, firstLoad: true,
+  };
   var POLL_MS = 5000;
+  var TABS = [['orders', 'Orders'], ['picklist', 'Pick list'], ['lowstock', 'Low stock']];
 
   function api(path, opts) {
     return JH.api(path, Object.assign({ scope: 'store' }, opts || {}));
@@ -29,6 +33,9 @@
     root.innerHTML = '<header class="topbar"><div class="brand"><strong>' + esc(S.store ? S.store.name : 'Store') + '</strong>' +
       '<span class="small muted">' + esc(S.store ? S.store.colony : '') + '</span></div>' +
       '<span class="spacer"></span><button class="chip-btn" data-act="logout">Logout</button></header>' +
+      '<nav class="tabs">' + TABS.map(function (t) {
+        return '<button data-tab="' + t[0] + '"' + (S.tab === t[0] ? ' class="on"' : '') + '>' + t[1] + '</button>';
+      }).join('') + '</nav>' +
       '<div id="alert"></div><section id="board" class="board"></section>';
   }
 
@@ -41,15 +48,32 @@
     return out;
   }
 
+  function replacePanel(o, it) {
+    var r = S.replace;
+    if (!r || r.itemId !== it.id) return '';
+    if (!r.options.length) {
+      return '<div class="replace-box"><p class="small">No replacement in stock for ' + esc(it.name) + ' in the same category.</p>' +
+        '<button class="btn small ghost" data-act="replace-close">Close</button></div>';
+    }
+    return '<div class="replace-box"><p class="small">Swap ' + esc(it.name) + ' for:</p>' + r.options.map(function (p) {
+      var diff = p.refundDifference;
+      var note = diff > 0 ? ' - refund ' + money(diff) : (diff < 0 ? ' - extra ' + money(-diff) : '');
+      return '<button class="btn small teal" data-act="replace-pick" data-id="' + o.id + '" data-item="' + it.id +
+        '" data-pid="' + p.id + '">' + esc((p.emoji || '') + ' ' + p.name + ' (' + p.unit + ') ' + money(p.price) + note) + '</button> ';
+    }).join('') + '<div class="btn-row"><button class="btn small ghost" data-act="replace-close">Close</button></div></div>';
+  }
+
   function card(o) {
     var isNew = o.status === 'placed' && !S.knownNew[o.id] && !S.firstLoad;
+    var canEdit = o.status === 'placed' || o.status === 'packing';
     var items = (o.items || []).map(function (it) {
-      var canRemove = (o.status === 'placed' || o.status === 'packing') && !it.removed;
+      var canRemove = canEdit && !it.removed;
+      var right = '';
+      if (it.removed) right = '<span class="small">Removed: ' + esc(it.removeReason || 'out of stock') + '</span>' +
+        (canEdit ? ' <button class="btn small ghost" data-act="replace-open" data-id="' + o.id + '" data-item="' + it.id + '">Replace</button>' : '');
+      else if (canRemove) right = '<button class="btn small danger" data-act="remove" data-id="' + o.id + '" data-item="' + it.id + '">Out of stock</button>';
       return '<li class="item-line' + (it.removed ? ' removed' : '') + '"><span class="grow">' +
-        esc(it.qty + ' x ' + it.name + (it.unit ? ' (' + it.unit + ')' : '')) + '</span>' +
-        (it.removed ? '<span class="small">Removed: ' + esc(it.removeReason || 'out of stock') + '</span>' :
-          (canRemove ? '<button class="btn small danger" data-act="remove" data-id="' + o.id + '" data-item="' + it.id + '">Out of stock</button>' : '')) +
-        '</li>';
+        esc(it.qty + ' x ' + it.name + (it.unit ? ' (' + it.unit + ')' : '')) + '</span>' + right + replacePanel(o, it) + '</li>';
     }).join('');
     var acts = actionsFor(o).map(function (a) {
       return '<button class="btn small ' + a[2] + '" data-act="' + a[0] + '" data-id="' + o.id + '">' + esc(a[1]) + '</button>';
@@ -62,9 +86,7 @@
       (acts ? '<div class="btn-row">' + acts + '</div>' : '') + '</article>';
   }
 
-  function render() {
-    var board = document.getElementById('board');
-    if (!board) return;
+  function renderOrders(board) {
     var active = S.orders.filter(function (o) { return ['placed', 'packing', 'packed', 'rider_assigned', 'picked_up', 'on_the_way'].indexOf(o.status) !== -1; });
     var recent = S.orders.filter(function (o) { return ['delivered', 'cancelled'].indexOf(o.status) !== -1; });
     var newCount = active.filter(function (o) { return o.status === 'placed'; }).length;
@@ -72,6 +94,31 @@
     alert.innerHTML = newCount ? '<div class="alert-bar">' + newCount + ' order(s) waiting to be accepted.</div>' : '';
     board.innerHTML = (active.length ? active.map(card).join('') : '<div class="empty"><p>No open orders right now.</p></div>') +
       (recent.length ? '<h3>Recent</h3>' + recent.slice(0, 10).map(card).join('') : '');
+  }
+
+  function renderPickList(board) {
+    var rows = S.pick.length ? '<div class="table-wrap"><table><thead><tr><th>Item</th><th>Unit</th><th>Total qty</th><th>Orders</th></tr></thead><tbody>' +
+      S.pick.map(function (i) {
+        return '<tr><td>' + esc(i.name) + '</td><td>' + esc(i.unit) + '</td><td><strong>' + esc(i.qty) + '</strong></td><td>' + esc(i.orders) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' : '<div class="empty"><p>Nothing to pick right now.</p></div>';
+    board.innerHTML = '<article class="order-card"><h3>Pick list</h3><p class="small muted">Everything across open orders that are not yet packed.</p>' + rows + '</article>';
+  }
+
+  function renderLowStock(board) {
+    var rows = S.low.length ? '<div class="table-wrap"><table><thead><tr><th>SKU</th><th>Item</th><th>Free qty</th></tr></thead><tbody>' +
+      S.low.map(function (i) {
+        return '<tr><td>' + esc(i.sku) + '</td><td>' + esc(i.name) + ' (' + esc(i.unit) + ')</td><td>' + esc(i.free_qty) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' : '<div class="empty"><p>Every item has enough stock.</p></div>';
+    board.innerHTML = '<article class="order-card"><h3>Low stock</h3><p class="small muted">Items with ' + esc(S.lowAt) +
+      ' or fewer free units. Ask the admin to restock.</p>' + rows + '</article>';
+  }
+
+  function render() {
+    var board = document.getElementById('board');
+    if (!board) return;
+    if (S.tab === 'picklist') return renderPickList(board);
+    if (S.tab === 'lowstock') return renderLowStock(board);
+    renderOrders(board);
   }
 
   function alertNewOrders() {
@@ -84,19 +131,39 @@
     S.firstLoad = false;
   }
 
+  function handleAuthError(e) {
+    if (e.status === 401 || e.status === 403) {
+      JH.setToken('store', '');
+      loginView(e.status === 403 ? 'This login is not a store login.' : 'Please login again.');
+      return true;
+    }
+    return false;
+  }
+
+  // Loads whichever screen is open. Orders always refresh so the new-order alert keeps working.
   async function load() {
     try {
       var r = await api('/store/orders');
       S.orders = r.orders || [];
       alertNewOrders();
+      if (S.tab === 'picklist') S.pick = (await api('/store/picklist')).items || [];
+      if (S.tab === 'lowstock') {
+        var low = await api('/store/low-stock');
+        S.low = low.items || [];
+        S.lowAt = low.threshold;
+      }
       render();
     } catch (e) {
-      if (e.status === 401 || e.status === 403) {
-        JH.setToken('store', '');
-        return loginView(e.status === 403 ? 'This login is not a store login.' : 'Please login again.');
-      }
+      if (handleAuthError(e)) return;
       JH.toast(e.message, 'bad');
     }
+  }
+
+  async function switchTab(tab) {
+    S.tab = tab;
+    S.replace = null;
+    shell();
+    await load();
   }
 
   function startPolling() {
@@ -133,7 +200,35 @@
     }
   }
 
+  async function openReplace(orderId, itemId) {
+    try {
+      var r = await api('/store/orders/' + orderId + '/items/' + itemId + '/replacements');
+      var item = null;
+      S.orders.forEach(function (o) {
+        if (o.id !== orderId) return;
+        (o.items || []).forEach(function (it) { if (it.id === itemId) item = it; });
+      });
+      S.replace = { orderId: orderId, itemId: itemId, options: r.options || [], name: item ? item.name : '' };
+      render();
+    } catch (e) {
+      JH.toast(e.message, 'bad');
+    }
+  }
+
+  async function replaceWith(orderId, itemId, productId) {
+    try {
+      await api('/store/orders/' + orderId + '/items/' + itemId + '/replace', { method: 'POST', body: { productId: productId } });
+      S.replace = null;
+      JH.toast('Item replaced');
+      await load();
+    } catch (e) {
+      JH.toast(e.message, 'bad');
+    }
+  }
+
   document.addEventListener('click', function (e) {
+    var tabBtn = e.target.closest('[data-tab]');
+    if (tabBtn) return switchTab(tabBtn.dataset.tab);
     var el = e.target.closest('[data-act]');
     if (!el) return;
     var act0 = el.dataset.act;
@@ -142,6 +237,9 @@
       return loginView('Logged out.');
     }
     if (act0 === 'remove') return act('remove', Number(el.dataset.id), Number(el.dataset.item));
+    if (act0 === 'replace-open') return openReplace(Number(el.dataset.id), Number(el.dataset.item));
+    if (act0 === 'replace-close') { S.replace = null; return render(); }
+    if (act0 === 'replace-pick') return replaceWith(Number(el.dataset.id), Number(el.dataset.item), Number(el.dataset.pid));
     if (['accept', 'packed', 'cancel'].indexOf(act0) !== -1) return act(act0, Number(el.dataset.id));
   });
 
@@ -155,6 +253,7 @@
         JH.setToken('store', res.token);
         S.knownNew = {};
         S.firstLoad = true;
+        S.tab = 'orders';
         return boot();
       })
       .catch(function (err) { loginView(err.message); });

@@ -255,6 +255,8 @@ button.list-item { background: transparent; border: 0; border-bottom: 1px solid 
 .chip-btn { flex: 0 0 auto; max-width: 170px; }
 .chip-btn small { display: block; font-size: 11px; opacity: 0.85; overflow: hidden; text-overflow: ellipsis; }
 .cartbar .lhs small { display: block; }
+.replace-box { margin-top: 6px; padding: 8px; border-radius: 10px; background: #F3F7F6; width: 100%; }
+.replace-box .btn { margin: 2px 0; }
 
 /* ---- Motion, loading and state polish (customer app) ---- */
 a.tile { text-decoration: none; color: inherit; }

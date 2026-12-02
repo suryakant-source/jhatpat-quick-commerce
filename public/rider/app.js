@@ -7,7 +7,7 @@
   var esc = JH.esc;
   var money = JH.money;
   var root = document.getElementById('app');
-  var S = { rider: null, available: [], mine: [], timer: null, knownAvailable: {}, firstLoad: true };
+  var S = { rider: null, earnings: null, available: [], mine: [], timer: null, knownAvailable: {}, firstLoad: true };
   var POLL_MS = 6000;
 
   function api(path, opts) {
@@ -55,15 +55,29 @@
       head + pickup + drop + cash + body + '</article>';
   }
 
+  function earningsBlock(e) {
+    if (!e) return '';
+    return '<section class="panel"><h2>Today</h2>' +
+      '<div class="bill-row"><span>Deliveries</span><span>' + esc(e.deliveries) + '</span></div>' +
+      '<div class="bill-row"><span>Pay per delivery</span><span>' + money(e.payPerDelivery) + '</span></div>' +
+      '<div class="bill-row"><span>Tips</span><span>' + money(e.tips) + '</span></div>' +
+      '<div class="bill-row"><span>Your earnings</span><span><strong>' + money(e.earnings) + '</strong></span></div>' +
+      '<div class="bill-row"><span>Cash to hand in</span><span>' + money(e.cashToDeposit) + '</span></div>' +
+      '</section>';
+  }
+
   function render() {
     var app = document.getElementById('app');
     if (!app || !S.rider) return;
     var r = S.rider;
+    var sharing = r.location ? 'Location shared with the store.' : 'Location not shared yet. Allow location to get nearby orders.';
     app.innerHTML = '<header class="topbar"><div class="brand"><strong>' + esc(r.name) + '</strong></div>' +
       '<span class="spacer"></span><button class="chip-btn" data-act="logout">Logout</button></header>' +
       '<section class="panel"><label class="toggle"><input type="checkbox" id="online"' + (r.online ? ' checked' : '') + '> ' +
       (r.online ? 'You are online' : 'You are offline') + '</label>' +
-      '<p class="small muted">Turn on to see packed orders waiting for pickup.</p></section>' +
+      '<p class="small muted">Turn on to see packed orders waiting for pickup.</p>' +
+      '<p class="small muted">' + esc(sharing) + '</p></section>' +
+      earningsBlock(S.earnings) +
       '<section class="panel"><h2>Available</h2>' + (r.online ? '' : '<p class="muted">Go online to see jobs.</p>') +
       (r.online && S.available.length ? S.available.map(function (o) { return jobCard(o, false); }).join('') :
         (r.online ? '<p class="muted">No packed orders right now.</p>' : '')) + '</section>' +
@@ -72,12 +86,16 @@
       '</section>';
   }
 
+  function apply(st) {
+    S.rider = st.rider;
+    S.earnings = st.earnings || S.earnings;
+    S.available = st.available || [];
+    S.mine = st.mine || [];
+  }
+
   async function load() {
     try {
-      var st = await api('/rider/state');
-      S.rider = st.rider;
-      S.available = st.available || [];
-      S.mine = st.mine || [];
+      apply(await api('/rider/state'));
       S.available.forEach(function (o) {
         if (!S.firstLoad && !S.knownAvailable[o.id]) JH.beep();
       });
@@ -93,11 +111,25 @@
     }
   }
 
+  // Sends the phone's position to the server. Silent if the browser or the rider refuses location.
+  function shareLocation() {
+    if (!navigator.geolocation) return Promise.resolve();
+    return new Promise(function (resolve) {
+      navigator.geolocation.getCurrentPosition(function (pos) {
+        api('/rider/location', { method: 'POST', body: { lat: pos.coords.latitude, lng: pos.coords.longitude } })
+          .then(resolve, resolve);
+      }, function () { resolve(); }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 8000 });
+    });
+  }
+
   function startPolling() {
     stopPolling();
     S.timer = setInterval(function () {
       var typing = document.activeElement && document.activeElement.tagName === 'INPUT' && root.contains(document.activeElement);
-      if (S.rider && S.rider.online && !typing) load();
+      if (S.rider && S.rider.online && !typing) {
+        shareLocation();
+        load();
+      }
     }, POLL_MS);
   }
 
@@ -148,8 +180,9 @@
     if (e.target.id !== 'online') return;
     api('/rider/online', { method: 'POST', body: { online: e.target.checked } })
       .then(function (st) {
-        S.rider = st.rider; S.available = st.available || []; S.mine = st.mine || [];
+        apply(st);
         render();
+        if (S.rider.online) shareLocation().then(load);
       })
       .catch(function (err) { JH.toast(err.message, 'bad'); load(); });
   });
